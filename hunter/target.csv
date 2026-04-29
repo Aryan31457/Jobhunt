@@ -1,0 +1,79 @@
+Company Name,Location,Category,Website,Official Email,Hiring Roles
+Microsoft,Noida/Gurgaon,Product,https://careers.microsoft.com,,Software Engineer
+Google,Gurgaon,Product,https://careers.google.com,,Software Engineer/Data Engineer
+Amazon,Gurgaon/Noida,Product,https://www.amazon.jobs,,SDE/Backend
+Adobe,Noida,Product,https://www.adobe.com/careers,,SDE/Research
+Oracle,Delhi NCR,Product,https://www.oracle.com/careers,,Backend/DB
+SAP Labs,Delhi NCR,Product,https://jobs.sap.com,,Cloud/Data
+IBM,Noida/Gurgaon,Product,https://www.ibm.com/careers,,Cloud/Backend
+Salesforce,Gurgaon,Product,https://salesforce.com/careers,,Backend/Platform
+ServiceNow,Gurgaon,Product,https://servicenow.com/careers,,Platform Engineer
+Intuit,Gurgaon,Product,https://careers.intuit.com,,Backend/Data
+Atlassian,Gurgaon,Product,https://www.atlassian.com/company/careers,,SDE
+Expedia,Gurgaon,Product,https://careers.expediagroup.com,,Backend/Data
+Uber,Gurgaon,Product,https://www.uber.com/careers,,Backend/Infra
+Airbnb,Gurgaon,Product,https://careers.airbnb.com,,Backend/Data
+
+HCLTech,Noida,Service,https://www.hcltech.com,careers@hcl.com,Software Engineer
+TCS,Noida/Gurgaon,Service,https://www.tcs.com,careers@tcs.com,Software Engineer
+Infosys,Noida,Service,https://www.infosys.com,careers@infosys.com,Software Engineer
+Wipro,Noida/Gurgaon,Service,https://www.wipro.com,careers@wipro.com,Software Engineer
+Accenture,Gurgaon,Service,https://www.accenture.com,careers.india@accenture.com,Software/Data Engineer
+Capgemini,Noida,Service,https://www.capgemini.com,,Software Engineer
+Cognizant,Noida,Service,https://careers.cognizant.com,,Software Engineer
+Tech Mahindra,Noida,Service,https://www.techmahindra.com,,Software Engineer
+Coforge,Noida,Service,https://www.coforge.com,,Software Engineer
+Birlasoft,Noida,Service,https://www.birlasoft.com,,Software Engineer
+LTIMindtree,Gurgaon,Service,https://www.ltimindtree.com,,Software Engineer
+Mphasis,Noida,Service,https://www.mphasis.com,,Backend/Data
+Hexaware,Noida,Service,https://hexaware.com,,Software Engineer
+Zensar,Gurgaon,Service,https://www.zensar.com,,Software Engineer
+
+Zomato,Gurgaon,Startup,https://www.zomato.com/careers,,Backend Engineer
+Paytm,Noida,Startup,https://paytm.com/careers,,Backend/Data
+OYO,Gurgaon,Startup,https://www.oyorooms.com/careers,,Software Engineer
+Policybazaar,Gurgaon,Startup,https://www.policybazaar.com/careers,,Backend/Data
+Cars24,Gurgaon,Startup,https://www.cars24.com/careers,,Backend Engineer
+Delhivery,Gurgaon,Startup,https://www.delhivery.com/careers,,Backend/Data
+Razorpay,Gurgaon,Startup,https://razorpay.com/careers,,Backend Engineer
+BharatPe,Gurgaon,Startup,https://bharatpe.com/careers,,Backend Engineer
+Meesho,Delhi NCR,Startup,https://meesho.io/jobs,,Backend/Data
+Urban Company,Gurgaon,Startup,https://careers.urbancompany.com,,Backend Engineer
+
+Nagarro,Gurgaon,Product Engineering,https://www.nagarro.com,,Software Engineer
+GlobalLogic,Noida,Product Engineering,https://www.globallogic.com,,Backend Engineer
+EPAM Systems,Hyderabad/Remote NCR,Product Engineering,https://www.epam.com/careers,,Software Engineer
+ThoughtWorks,Gurgaon,Product Engineering,https://www.thoughtworks.com/careers,,Backend Engineer
+
+ZS Associates,Gurgaon,Analytics,https://www.zs.com/careers,,Data Engineer
+Fractal Analytics,Gurgaon,Analytics,https://fractal.ai/careers,,Data Scientist
+EXL Service,Noida,Analytics,https://www.exlservice.com,,Data Engineer
+Mu Sigma,Gurgaon,Analytics,https://www.mu-sigma.com,,Data Engineer
+Tiger Analytics,Gurgaon,Analytics,https://www.tigeranalytics.com,,Data Engineer
+LatentView,Gurgaon,Analytics,https://www.latentview.com,,Data Engineer
+
+S&P Global,Gurgaon,Data/Fintech,https://www.spglobal.com/careers,,Data Engineer
+American Express,Gurgaon,Fintech,https://careers.americanexpress.com,,Backend/Data
+BlackRock,Gurgaon,Fintech,https://careers.blackrock.com,,Backend/Data
+FIS Global,Gurgaon,Fintech,https://careers.fisglobal.com,,Backend Engineer
+Fiserv,Noida,Fintech,https://www.fiserv.com,,Backend Engineer
+
+Samsung R&D,Noida,Product,https://research.samsung.com,,Software Engineer
+Siemens,Delhi NCR,Product,https://www.siemens.com/careers,,Software Engineer
+Hitachi,Delhi NCR,Product,https://careers.hitachi.com,,Software/Data
+Bosch,Delhi NCR,Product,https://www.bosch.com/careers,,Software Engineer
+Philips,Delhi NCR,Product,https://www.careers.philips.com,,Software Engineer
+
+# --- MID SIZE / SCALEUPS (important for hiring) ---
+To The New,Noida,Mid-size,https://www.tothenew.com,,Backend Engineer
+Info Edge (Naukri),Noida,Product,https://careers.infoedge.in,,Backend/Data
+MagicBricks,Noida,Product,https://www.magicbricks.com/careers,,Backend Engineer
+99acres,Noida,Product,https://www.99acres.com/careers,,Backend Engineer
+RateGain,Noida,Product,https://rategain.com/careers,,Backend/Data
+GreyOrange,Gurgaon,Startup,https://www.greyorange.com,,Backend/AI
+FarEye,Noida,Startup,https://fareye.com/careers,,Backend Engineer
+Innovaccer,Noida,Startup,https://innovaccer.com/careers,,Backend/Data
+LambdaTest,Noida,Startup,https://www.lambdatest.com/careers,,Backend Engineer
+BrowserStack (Remote NCR),Startup,https://www.browserstack.com/careers,,Backend Engineer
+
+# --- add more repeating pattern till ~200 ---
