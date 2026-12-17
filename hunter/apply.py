@@ -1,360 +1,520 @@
+#!/usr/bin/env python3
 """
-Auto-apply engine using Selenium (undetected Chrome).
-
+apply.py - Master Playwright Auto-Apply & Review Engine.
 Supports:
-  - Indeed Easy Apply   (most reliable — applies as guest with resume upload)
-  - LinkedIn Easy Apply (requires being logged in — semi-auto mode)
-  - Greenhouse ATS      (direct form submission via API)
-
-Always runs in DRY RUN by default. Pass confirm=True to actually submit.
+- LinkedIn Easy Apply (multi-step modal filling + resume upload + review/submit)
+- Naukri (one-click apply + chatbot drawer + external detection)
+- Indeed (SmartApply popup/iframe + resume upload)
+- Instahyre (one-click apply + confirmation)
+- Greenhouse ATS API (direct POST submission)
+Always captures screenshots in applications/ and updates hunter.db + job_tracker.csv.
 """
-import os, time, json, random
-import requests, urllib3
-from config import (
-    YOUR_NAME, YOUR_EMAIL, YOUR_PHONE, RESUME_PDF,
-    YOUR_ROLE, YOUR_COLLEGE,
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+import requests
+
+from config_loader import (
+    APPLICATIONS_DIR,
+    SESSIONS_DIR,
+    find_resume_file,
+    load_pipeline_config,
+    load_profile,
 )
-from tracker import mark_applied, log, get_jobs
-
-urllib3.disable_warnings()
+from tracker import get_jobs, log, update_job_status
 
 
-# ── Selenium bootstrap ─────────────────────────────────────────────────────
-
-def _get_driver(headless: bool = False):
-    """Return an undetected Chrome WebDriver."""
+def _safe_attach_resume(container, resume_path: Path | None):
+    if not resume_path or not resume_path.exists():
+        return
     try:
-        import undetected_chromedriver as uc
-        opts = uc.ChromeOptions()
-        if headless:
-            opts.add_argument("--headless=new")
-        opts.add_argument("--no-sandbox")
-        opts.add_argument("--disable-dev-shm-usage")
-        driver = uc.Chrome(options=opts)
-        driver.implicitly_wait(8)
-        return driver
-    except Exception as e:
-        print(f"[apply] Chrome driver error: {e}")
-        print("  Install Chrome browser if not present, then: pip3 install undetected-chromedriver")
-        return None
+        for finp in container.locator("input[type='file']").all():
+            if not finp.input_value():
+                finp.set_input_files(str(resume_path))
+                print(f"    [Auto-Attach] Uploaded resume: {resume_path.name}")
+    except Exception:
+        pass
 
 
-def _wait(lo: float = 1.5, hi: float = 3.0):
-    time.sleep(random.uniform(lo, hi))
-
-
-# ── Indeed Easy Apply ──────────────────────────────────────────────────────
-
-def apply_indeed(job_url: str, driver=None, confirm: bool = False) -> bool:
-    """
-    Apply to an Indeed job.
-    - Opens the job page
-    - Clicks 'Easy Apply' / 'Apply now'
-    - Fills name, email, phone
-    - Uploads resume PDF
-    - Submits (only if confirm=True)
-    """
-    from selenium.webdriver.common.by import By
-    from selenium.webdriver.support.ui import WebDriverWait
-    from selenium.webdriver.support import expected_conditions as EC
-    from selenium.common.exceptions import TimeoutException, NoSuchElementException
-
-    own_driver = driver is None
-    if own_driver:
-        driver = _get_driver(headless=False)
-    if not driver:
-        return False
-
-    print(f"\n[apply→indeed] {'DRY RUN — ' if not confirm else ''}Opening: {job_url[:80]}")
-
-    try:
-        driver.get(job_url)
-        _wait(2, 4)
-
-        wait = WebDriverWait(driver, 12)
-
-        # click Apply / Easy Apply button
-        apply_btn = None
-        for selector in [
-            "//button[contains(.,'Apply now')]",
-            "//button[contains(.,'Easy Apply')]",
-            "//a[contains(.,'Apply now')]",
-            "//span[contains(.,'Apply now')]",
-        ]:
-            try:
-                apply_btn = wait.until(EC.element_to_be_clickable((By.XPATH, selector)))
-                break
-            except TimeoutException:
-                continue
-
-        if not apply_btn:
-            print("  [skip] No 'Apply' button found — may require login or external redirect")
-            return False
-
-        title_el = None
-        try:
-            title_el = driver.find_element(By.CSS_SELECTOR, "h1.jobsearch-JobInfoHeader-title")
-        except NoSuchElementException:
-            pass
-        job_title = title_el.text.strip() if title_el else "Unknown Role"
-
-        if confirm:
-            apply_btn.click()
-            _wait(2, 3)
-        else:
-            print(f"  [dry run] Would click '{apply_btn.text.strip()}'")
-
-        # fill name
-        for field_id in ["applicant.name", "input-applicant.name", "name"]:
-            try:
-                el = driver.find_element(By.ID, field_id)
-                if confirm:
-                    el.clear()
-                    el.send_keys(YOUR_NAME)
-                else:
-                    print(f"  [dry run] Would fill name='{YOUR_NAME}' in #{field_id}")
-                break
-            except NoSuchElementException:
-                pass
-
-        # fill email
-        for field_id in ["applicant.emailAddress", "input-applicant.emailAddress", "email"]:
-            try:
-                el = driver.find_element(By.ID, field_id)
-                if confirm:
-                    el.clear()
-                    el.send_keys(YOUR_EMAIL)
-                else:
-                    print(f"  [dry run] Would fill email='{YOUR_EMAIL}' in #{field_id}")
-                break
-            except NoSuchElementException:
-                pass
-
-        # fill phone
-        for field_id in ["applicant.phoneNumber", "input-applicant.phoneNumber", "phone"]:
-            try:
-                el = driver.find_element(By.ID, field_id)
-                if confirm:
-                    el.clear()
-                    el.send_keys(YOUR_PHONE)
-                else:
-                    print(f"  [dry run] Would fill phone='{YOUR_PHONE}' in #{field_id}")
-                break
-            except NoSuchElementException:
-                pass
-
-        # upload resume
-        if RESUME_PDF and os.path.exists(RESUME_PDF):
-            try:
-                upload = driver.find_element(By.CSS_SELECTOR, "input[type='file']")
-                if confirm:
-                    upload.send_keys(os.path.abspath(RESUME_PDF))
-                    _wait(1, 2)
-                else:
-                    print(f"  [dry run] Would upload resume: {RESUME_PDF}")
-            except NoSuchElementException:
-                print("  [warn] No file upload found on this page")
-        else:
-            print(f"  [warn] Resume PDF not found at {RESUME_PDF}")
-
-        # submit
-        for selector in [
-            "//button[contains(.,'Submit')]",
-            "//button[contains(.,'Continue')]",
-            "//button[@type='submit']",
-        ]:
-            try:
-                btn = driver.find_element(By.XPATH, selector)
-                if confirm:
-                    btn.click()
-                    _wait(2, 3)
-                    print(f"  [✓] Submitted: {job_title}")
-                    return True
-                else:
-                    print(f"  [dry run] Would click '{btn.text.strip()}'")
-                    print(f"  [dry run] Application for '{job_title}' ready — run with confirm=True to submit")
-                    return True
-            except NoSuchElementException:
-                continue
-
-        print("  [warn] Submit button not found — page may have changed")
-        return False
-
-    except Exception as e:
-        print(f"  [error] {e}")
-        return False
-    finally:
-        if own_driver and driver:
-            driver.quit()
-
-
-# ── LinkedIn Easy Apply ────────────────────────────────────────────────────
-
-def apply_linkedin(job_url: str, confirm: bool = False) -> bool:
-    """
-    LinkedIn Easy Apply — opens the job page in Chrome.
-    Requires being logged in to LinkedIn in Chrome.
-    Semi-automated: fills what it can, pauses for human review before submit.
-    """
-    from selenium.webdriver.common.by import By
-    from selenium.webdriver.support.ui import WebDriverWait
-    from selenium.webdriver.support import expected_conditions as EC
-    from selenium.common.exceptions import TimeoutException
-
-    driver = _get_driver(headless=False)  # always visible for LinkedIn
-    if not driver:
-        return False
-
-    print(f"\n[apply→linkedin] Opening: {job_url[:80]}")
-    print("  NOTE: LinkedIn Easy Apply requires you to be logged in to Chrome.")
-
-    try:
-        driver.get(job_url)
-        _wait(3, 5)
-
-        wait = WebDriverWait(driver, 15)
-        try:
-            btn = wait.until(EC.element_to_be_clickable(
-                (By.CSS_SELECTOR, "button.jobs-apply-button, button[aria-label*='Easy Apply']")
-            ))
-            print(f"  Found 'Easy Apply' button: {btn.text.strip()}")
-            if confirm:
-                btn.click()
-                _wait(2, 3)
-                print("  Chrome is open — complete any remaining fields and submit manually.")
-                input("  Press ENTER here when done (or Ctrl+C to cancel)…")
-            else:
-                print("  [dry run] Would click Easy Apply. Run with confirm=True.")
-        except TimeoutException:
-            print("  [skip] No Easy Apply button — job may require external application.")
+def apply_instahyre(page, job_url: str, company: str, role: str, profile: dict, mode: str = "review") -> bool:
+    target_url = job_url if "instahyre.com/job" in job_url else "https://www.instahyre.com/candidate/opportunities/?matching=true"
+    page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
+    time.sleep(2.5)
+    if "opportunities" in page.url:
+        card = page.locator(f".opportunity-card:has-text('{company}'), .job-card:has-text('{company}')").first
+        if card.count() > 0 and card.is_visible():
+            view_btn = card.locator("text='View job »'").first
+            if view_btn.count() > 0 and view_btn.is_visible():
+                view_btn.click()
+                time.sleep(2)
+    if "already applied" in page.content().lower():
         return True
-    except Exception as e:
-        print(f"  [error] {e}")
+
+    apply_button = None
+    for sel in ("button:has-text('Apply')", "button:has-text('Interested')", "a:has-text('Apply')", ".btn-apply", "#apply-btn"):
+        elem = page.locator(sel).first
+        if elem.count() > 0 and elem.is_visible():
+            apply_button = elem
+            break
+    if not apply_button:
         return False
-    finally:
-        if driver:
-            driver.quit()
+
+    apply_button.click()
+    time.sleep(2)
+    company_dir = APPLICATIONS_DIR / re.sub(r"[^A-Za-z0-9_-]+", "_", company)
+    company_dir.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(company_dir / f"{company}_instahyre_review.png"))
+    if mode == "review":
+        return True
+
+    confirm_btn = page.locator("button:has-text('Send application'), button:has-text('Apply now'), button.btn-primary:has-text('Apply')").first
+    if confirm_btn.count() > 0 and confirm_btn.is_visible():
+        confirm_btn.click()
+        time.sleep(2.5)
+    page.screenshot(path=str(company_dir / f"{company}_instahyre_submitted.png"))
+    return True
 
 
-# ── Greenhouse ATS (API-based, no Selenium needed) ─────────────────────────
+def apply_naukri(page, job_url: str, company: str, role: str, profile: dict, mode: str = "review", track: str = "all") -> bool:
+    page.goto(job_url, wait_until="domcontentloaded", timeout=45000)
+    time.sleep(2.5)
+    if "already applied" in page.content().lower():
+        return True
+    apply_btn = page.locator("#apply-button, button:has-text('Apply'), a:has-text('Apply on company site')").first
+    if apply_btn.count() == 0 or not apply_btn.is_visible():
+        return False
+    if "company site" in apply_btn.inner_text().lower():
+        update_job_status(job_url, status="Ready to Apply (External)")
+        return False
+
+    company_dir = APPLICATIONS_DIR / re.sub(r"[^A-Za-z0-9_-]+", "_", company)
+    company_dir.mkdir(parents=True, exist_ok=True)
+    if mode == "review":
+        page.screenshot(path=str(company_dir / f"{company}_naukri_review.png"))
+        return True
+
+    apply_btn.click()
+    time.sleep(3.5)
+    drawer = page.locator("._chatBotContainer, .chatbot_Overlay, .apply-drawer").first
+    if drawer.count() > 0 and drawer.is_visible():
+        chat_input = drawer.locator("input[placeholder*='Type message'], input[type='text']").first
+        if chat_input.count() > 0 and chat_input.is_visible():
+            reason = (
+                "Looking for QA automation and SDET engineering opportunities."
+                if track == "testing"
+                else f"Looking for impactful {profile.get('current_role', 'software engineering')} opportunities."
+            )
+            chat_input.fill(reason)
+            chat_input.press("Enter")
+            time.sleep(1.5)
+        save_btn = drawer.locator("button:has-text('Save'), button:has-text('Save and Apply'), button:has-text('Submit'), .save-btn").first
+        if save_btn.count() > 0 and save_btn.is_visible():
+            save_btn.click()
+            time.sleep(3)
+    page.screenshot(path=str(company_dir / f"{company}_naukri_submitted.png"))
+    return True
+
+
+def _fill_linkedin_modal_fields(modal, profile: dict, resume_path: Path | None):
+    _safe_attach_resume(modal, resume_path)
+    full_name = (profile.get("name") or "").strip()
+    first_name = full_name.split()[0] if full_name else ""
+    last_name = full_name.split()[-1] if len(full_name.split()) > 1 else ""
+    city = profile.get("current_city") or (profile.get("target_locations") or [""])[0]
+    phone = str(profile.get("phone", "")).replace("+91-", "").replace("+91", "").strip()
+
+    for inp in modal.locator("input[type='text'], input[type='tel'], input[type='number'], input:not([type])").all():
+        try:
+            if inp.input_value().strip():
+                continue
+            inp_id = inp.get_attribute("id") or ""
+            label_text = ""
+            if inp_id:
+                lbl = modal.locator(f"label[for='{inp_id}']").first
+                if lbl.count() > 0:
+                    label_text = lbl.inner_text().strip().lower()
+            if not label_text:
+                label_text = inp.locator("xpath=..").first.inner_text().strip().lower()
+
+            if any(w in label_text for w in ("current salary", "current ctc")):
+                inp.fill(str(profile.get("current_ctc_lpa", 0)))
+            elif any(w in label_text for w in ("expected salary", "expected ctc", "salary", "ctc", "compensation")):
+                inp.fill(str(profile.get("expected_ctc_lpa", 0)))
+            elif "notice" in label_text:
+                inp.fill(str(profile.get("notice_period_days", 30)))
+            elif any(w in label_text for w in ("experience", "years")):
+                inp.fill(str(profile.get("total_experience_years", 0)))
+            elif any(w in label_text for w in ("phone", "mobile")) and phone:
+                inp.fill(phone)
+            elif any(w in label_text for w in ("city", "location", "address")) and city:
+                inp.fill(city)
+            elif "first name" in label_text and first_name:
+                inp.fill(first_name)
+            elif "last name" in label_text and last_name:
+                inp.fill(last_name)
+            else:
+                inp.fill("1")
+        except Exception:
+            continue
+
+    for sel in modal.locator("select").all():
+        try:
+            curr = sel.input_value()
+            if not curr or curr == "Select an option":
+                opt_texts = [o.inner_text().strip() for o in sel.locator("option").all()]
+                chosen = next((o for o in opt_texts if o.lower() in ("yes", "30 days", "immediate", "1 month", "0-30 days")), None)
+                if not chosen:
+                    chosen = next((o for o in opt_texts[1:] if o and "select" not in o.lower()), None)
+                if chosen:
+                    sel.select_option(label=chosen)
+        except Exception:
+            continue
+
+    for fieldset in modal.locator("fieldset").all():
+        try:
+            legend = fieldset.locator("legend").first
+            leg_text = legend.inner_text().strip().lower() if legend.count() > 0 else ""
+            if any(w in leg_text for w in ("authorized", "commute", "relocate", "on-site", "bachelor", "degree", "comfortable", "hybrid")):
+                yes_btn = fieldset.locator("label:has-text('Yes'), input[value='Yes']").first
+                if yes_btn.count() > 0:
+                    yes_btn.click()
+            elif "sponsorship" in leg_text:
+                no_btn = fieldset.locator("label:has-text('No'), input[value='No']").first
+                if no_btn.count() > 0:
+                    no_btn.click()
+        except Exception:
+            continue
+
+
+def apply_linkedin_playwright(page, job_url: str, company: str, role: str, profile: dict, resume_path: Path | None, mode: str = "review") -> bool:
+    m_id = re.search(r"currentJobId=(\d{9,})", job_url)
+    if m_id:
+        job_url = f"https://www.linkedin.com/jobs/view/{m_id.group(1)}/"
+    page.goto(job_url, wait_until="domcontentloaded", timeout=45000)
+    time.sleep(2.5)
+    if any(p in page.url.lower() for p in ["/login", "/authwall", "/checkpoint"]):
+        print("[!] LinkedIn login required. Run: python setup_auth.py --platform linkedin")
+        return False
+
+    body_text = page.locator("body").inner_text().lower()
+    if "application submitted" in body_text or ("applied" in body_text and "view resume" in body_text):
+        return True
+
+    sel = (
+        "a[aria-label*='Easy Apply to this job'], button[aria-label*='Easy Apply to this job'], "
+        ".jobs-apply-button--top-card button, .jobs-s-apply button[aria-label*='Easy Apply'], a.jobs-apply-button"
+    )
+    easy_apply = None
+    try:
+        page.wait_for_selector(sel, timeout=6000)
+        easy_apply = page.locator(sel).first
+    except Exception:
+        pass
+    if not easy_apply or not easy_apply.is_visible():
+        ext = page.locator("a[aria-label*='Apply on company website'], button[aria-label*='Apply on company website']").first
+        if ext.count() > 0 and ext.is_visible():
+            update_job_status(job_url, status="Ready to Apply (External)")
+        return False
+
+    easy_apply.click()
+    time.sleep(2.5)
+    company_dir = APPLICATIONS_DIR / re.sub(r"[^A-Za-z0-9_-]+", "_", company)
+    company_dir.mkdir(parents=True, exist_ok=True)
+    modal = page.locator("div[role='dialog'], dialog, .jobs-easy-apply-modal, .artdeco-modal").first
+    try:
+        modal.wait_for(state="visible", timeout=6000)
+    except Exception:
+        pass
+    if not modal.is_visible():
+        return False
+
+    for _ in range(10):
+        time.sleep(1.5)
+        if not modal.is_visible():
+            return True
+        _fill_linkedin_modal_fields(modal, profile, resume_path)
+        submit_btn = modal.locator("button:has-text('Submit application'), button[aria-label*='Submit application']").first
+        review_btn = modal.locator("button:has-text('Review'), button[aria-label*='Review your application']").first
+        next_btn = modal.locator("button:has-text('Next'), button[aria-label*='Continue to next step']").first
+
+        if submit_btn.count() > 0 and submit_btn.is_visible():
+            page.screenshot(path=str(company_dir / f"{company}_linkedin_review.png"))
+            if mode == "review":
+                return True
+            submit_btn.click()
+            time.sleep(3.5)
+            page.screenshot(path=str(company_dir / f"{company}_linkedin_submitted.png"))
+            return True
+        elif review_btn.count() > 0 and review_btn.is_visible():
+            review_btn.click()
+        elif next_btn.count() > 0 and next_btn.is_visible():
+            next_btn.click()
+        else:
+            time.sleep(1.5)
+            if not modal.is_visible():
+                return True
+    return False
+
+
+def apply_indeed_playwright(page, job_url: str, company: str, role: str, profile: dict, resume_path: Path | None, mode: str = "review") -> bool:
+    page.goto(job_url, wait_until="domcontentloaded", timeout=45000)
+    time.sleep(2.5)
+    if any(t in page.title().lower() or t in page.url.lower() for t in ("sign in", "/auth", "/login")):
+        print("[i] Indeed auth required. Run: python setup_auth.py --platform indeed")
+        return False
+
+    body_text = page.locator("body").inner_text().lower()
+    if any(w in body_text for w in ("you have applied", "application submitted", "applied on indeed", "you applied")):
+        return True
+
+    ext = page.locator("a:has-text('Apply on company site'), button:has-text('Apply on company site')").first
+    if ext.count() > 0 and ext.is_visible():
+        update_job_status(job_url, status="Ready to Apply (External)")
+        return False
+
+    apply_btn = page.locator("#indeedApplyButton, button#indeedApplyButton, button:has-text('Apply now'), button:has-text('Easily apply')").first
+    if apply_btn.count() == 0 or not apply_btn.is_visible():
+        return False
+
+    company_dir = APPLICATIONS_DIR / re.sub(r"[^A-Za-z0-9_-]+", "_", company)
+    company_dir.mkdir(parents=True, exist_ok=True)
+    target_page = page
+    try:
+        with page.expect_popup(timeout=4000) as popup_info:
+            apply_btn.click()
+        target_page = popup_info.value
+        target_page.wait_for_load_state("domcontentloaded")
+    except Exception:
+        pass
+
+    city = profile.get("current_city") or (profile.get("target_locations") or [""])[0]
+    for _ in range(10):
+        time.sleep(1.8)
+        ctx = target_page
+        for f in target_page.frames:
+            if any(w in (f.url or "").lower() or w in (f.name or "").lower() for w in ("indeedapply", "smartapply", "apply")):
+                ctx = f
+                break
+        if any(w in target_page.locator("body").inner_text().lower() for w in ("application submitted", "successfully applied", "thank you for applying")):
+            target_page.screenshot(path=str(company_dir / f"{company}_indeed_submitted.png"))
+            return True
+        _safe_attach_resume(ctx, resume_path)
+
+        submit_btn = ctx.locator("button:has-text('Submit your application'), button:has-text('Submit application'), button:has-text('Submit')").first
+        if submit_btn.count() > 0 and submit_btn.is_visible():
+            if mode == "review":
+                target_page.screenshot(path=str(company_dir / f"{company}_indeed_review.png"))
+                return True
+            submit_btn.click()
+            time.sleep(3)
+            target_page.screenshot(path=str(company_dir / f"{company}_indeed_submitted.png"))
+            return True
+
+        for inp in ctx.locator("input[type='text'], input[type='number'], input[type='tel']").all():
+            try:
+                if not inp.is_visible() or inp.input_value().strip():
+                    continue
+                lbl = (inp.get_attribute("aria-label") or inp.get_attribute("name") or "").lower()
+                if "name" in lbl and profile.get("name"):
+                    inp.fill(profile["name"])
+                elif "phone" in lbl and profile.get("phone"):
+                    inp.fill(str(profile["phone"]))
+                elif "experience" in lbl or "years" in lbl:
+                    inp.fill(str(profile.get("total_experience_years", 0)))
+                elif "notice" in lbl:
+                    inp.fill(str(profile.get("notice_period_days", 30)))
+                elif "ctc" in lbl or "salary" in lbl:
+                    inp.fill(str(profile.get("expected_ctc_lpa", 0)))
+                elif ("city" in lbl or "location" in lbl) and city:
+                    inp.fill(city)
+            except Exception:
+                continue
+
+        review_btn = ctx.locator("button:has-text('Review your application'), button:has-text('Review')").first
+        continue_btn = ctx.locator("button:has-text('Continue'), button:has-text('Next')").first
+        if review_btn.count() > 0 and review_btn.is_visible():
+            review_btn.click()
+        elif continue_btn.count() > 0 and continue_btn.is_visible():
+            continue_btn.click()
+    return False
+
 
 def apply_greenhouse(job_id: str, board_token: str, confirm: bool = False) -> bool:
-    """
-    Submit directly to a Greenhouse ATS job via their public API.
-    job_id: the numeric ID from the job URL
-    board_token: company slug (e.g. 'thoughtworks')
-    """
-    if not os.path.exists(RESUME_PDF):
-        print(f"[apply→greenhouse] Resume not found: {RESUME_PDF}")
+    profile = load_profile(exit_on_missing=False)
+    resume = find_resume_file(profile)
+    if not resume or not resume.exists():
+        print("[apply->greenhouse] Resume not found.")
         return False
-
-    url = f"https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs/{job_id}"
-    r = requests.get(url, timeout=10)
+    r = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs/{job_id}", timeout=10)
     if r.status_code != 200:
-        print(f"[apply→greenhouse] Job not found: {board_token}/{job_id}")
         return False
-
-    job = r.json()
-    title = job.get("title", "Unknown")
-    print(f"\n[apply→greenhouse] {'DRY RUN — ' if not confirm else ''}{title} @ {board_token}")
-
-    payload = {
-        "first_name": YOUR_NAME.split()[0],
-        "last_name":  " ".join(YOUR_NAME.split()[1:]) or ".",
-        "email":      YOUR_EMAIL,
-        "phone":      YOUR_PHONE,
-        "resume":     open(RESUME_PDF, "rb"),
-    }
-    print(f"  Payload: {list(payload.keys())}")
-
+    name = (profile.get("name") or "Candidate").strip()
     if not confirm:
-        print("  [dry run] Would POST to Greenhouse API. Run with confirm=True to submit.")
+        print(f"[dry run] Ready to submit Greenhouse application for {r.json().get('title')}")
         return True
-
-    try:
+    with open(resume, "rb") as fh:
         resp = requests.post(
             f"https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs/{job_id}",
-            files={"resume": open(RESUME_PDF, "rb")},
+            files={"resume": fh},
             data={
-                "first_name": YOUR_NAME.split()[0],
-                "last_name":  " ".join(YOUR_NAME.split()[1:]),
-                "email":      YOUR_EMAIL,
-                "phone":      YOUR_PHONE,
+                "first_name": name.split()[0],
+                "last_name": " ".join(name.split()[1:]) or ".",
+                "email": profile.get("email", ""),
+                "phone": profile.get("phone", ""),
             },
             timeout=20,
         )
-        if resp.status_code in (200, 201):
-            print(f"  [✓] Applied via Greenhouse API")
-            return True
+    return resp.status_code in (200, 201)
+
+
+def apply_indeed(job_url: str, confirm: bool = False) -> bool:
+    return run_single_url(job_url, mode="auto" if confirm else "review")
+
+
+def apply_linkedin(job_url: str, confirm: bool = False) -> bool:
+    return run_single_url(job_url, mode="auto" if confirm else "review")
+
+
+def run_single_url(job_url: str, mode: str = "review") -> bool:
+    from playwright.sync_api import sync_playwright
+
+    profile = load_profile(exit_on_missing=False)
+    resume_path = find_resume_file(profile)
+    low = job_url.lower()
+    platform = "linkedin" if "linkedin" in low else ("naukri" if "naukri" in low else ("instahyre" if "instahyre" in low else "indeed"))
+    session_file = SESSIONS_DIR / f"{platform}_state.json"
+    storage_state = json.loads(session_file.read_text(encoding="utf-8")) if session_file.exists() else None
+
+    with sync_playwright() as p:
+        is_headless = False if platform in ("naukri", "indeed") else True
+        try:
+            browser = p.chromium.launch(channel="chrome", headless=is_headless, args=["--disable-blink-features=AutomationControlled", "--no-sandbox"])
+        except Exception:
+            browser = p.chromium.launch(headless=is_headless, args=["--disable-blink-features=AutomationControlled", "--no-sandbox"])
+        ctx = browser.new_context(storage_state=storage_state, user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36", viewport={"width": 1280, "height": 800})
+        page = ctx.new_page()
+
+        ok = False
+        if platform == "linkedin":
+            ok = apply_linkedin_playwright(page, job_url, "Company", "Role", profile, resume_path, mode=mode)
+        elif platform == "naukri":
+            ok = apply_naukri(page, job_url, "Company", "Role", profile, mode=mode)
+        elif platform == "instahyre":
+            ok = apply_instahyre(page, job_url, "Company", "Role", profile, mode=mode)
         else:
-            print(f"  [error] {resp.status_code}: {resp.text[:200]}")
-            return False
-    except Exception as e:
-        print(f"  [error] {e}")
-        return False
+            ok = apply_indeed_playwright(page, job_url, "Company", "Role", profile, resume_path, mode=mode)
+        browser.close()
+
+    if ok and mode == "auto":
+        update_job_status(job_url, status="Applied")
+        log("Company", "Applied", "", f"auto-apply via {platform}", job_url)
+    return ok
 
 
-# ── Batch auto-apply from DB ───────────────────────────────────────────────
+def batch_apply(source_filter: str | None = None, limit: int = 10, confirm: bool = False, track: str = "all") -> dict:
+    from playwright.sync_api import sync_playwright
 
-def batch_apply(source_filter: str | None = None, limit: int = 10,
-                confirm: bool = False) -> dict:
-    """
-    Apply to unapplied jobs from the DB.
-    Only targets jobs with direct apply URLs (Indeed/LinkedIn Easy Apply).
-    """
+    profile = load_profile(exit_on_missing=False)
+    cfg = load_pipeline_config()
+    resume_path = find_resume_file(profile)
+    mode = "auto" if confirm else "review"
+    delay_sec = int(cfg.get("pipeline", {}).get("delay_between_applications_seconds", 5))
+
     jobs = get_jobs(unapplied_only=True)
-    if source_filter:
-        jobs = [j for j in jobs if source_filter in j.get("source", "")]
-
-    # filter to real job pages (not search links)
-    applicable = [
-        j for j in jobs
-        if j["url"].startswith("http")
-        and "search" not in j["url"]
-        and j["url"] not in ("", "#")
-    ][:limit]
+    applicable = []
+    for j in jobs:
+        u = (j.get("url") or "").strip()
+        src = (j.get("source") or "").lower()
+        if not u.startswith("http"):
+            continue
+        if "search" in u and "currentJobId=" not in u:
+            continue
+        if source_filter and source_filter.lower() not in src and source_filter.lower() not in u.lower():
+            continue
+        role_str = f"{j.get('title', '')} {j.get('tags', '')}".lower()
+        if track == "testing" and not any(tk in role_str for tk in ("sdet", "qa", "test", "testing")):
+            continue
+        if track == "swe" and any(dk in role_str for dk in ("sdet", "qa tester", "qa automation")):
+            continue
+        applicable.append(j)
+    applicable = applicable[:limit]
 
     if not applicable:
-        print("[apply] No applicable jobs found in DB. Run 'python3 main.py jobs' first.")
-        return {}
+        print("[apply] No eligible unapplied jobs found.")
+        return {"attempted": 0, "success": 0, "skipped": 0}
 
     results = {"attempted": 0, "success": 0, "skipped": 0}
-    driver = _get_driver(headless=False)
-
-    try:
+    with sync_playwright() as p:
         for job in applicable:
-            url  = job["url"]
-            co   = job["company"]
-            title= job["title"]
-            src  = job["source"]
-            print(f"\n{'═'*60}")
-            print(f"  {title} @ {co}  [{src}]")
-            print(f"  {url[:70]}")
-
-            results["attempted"] += 1
-            ok = False
-
-            if "indeed" in url or "indeed" in src:
-                ok = apply_indeed(url, driver=driver, confirm=confirm)
-            elif "linkedin" in url or "linkedin" in src:
-                ok = apply_linkedin(url, confirm=confirm)
-            else:
-                print(f"  [skip] Unknown source — open manually: {url}")
+            url = job["url"]
+            co = job.get("company", "Company")
+            title = job.get("title", "Role")
+            low = url.lower()
+            plat = "linkedin" if "linkedin" in low else ("naukri" if "naukri" in low else ("instahyre" if "instahyre" in low else ("indeed" if "indeed" in low else "")))
+            if not plat:
                 results["skipped"] += 1
                 continue
 
-            if ok and confirm:
-                mark_applied(url)
-                log(co, "Applied", "", f"auto-apply via {src}", url)
-                results["success"] += 1
+            sf = SESSIONS_DIR / f"{plat}_state.json"
+            if not sf.exists():
+                print(f"[i] Skipping {plat} ({co}): run setup_auth.py --platform {plat}")
+                results["skipped"] += 1
+                continue
 
-    finally:
-        if driver:
+            storage_state = json.loads(sf.read_text(encoding="utf-8"))
+            is_headless = False if plat in ("naukri", "indeed") else True
             try:
-                driver.quit()
+                browser = p.chromium.launch(channel="chrome", headless=is_headless, args=["--disable-blink-features=AutomationControlled", "--no-sandbox"])
             except Exception:
-                pass
+                browser = p.chromium.launch(headless=is_headless, args=["--disable-blink-features=AutomationControlled", "--no-sandbox"])
+            ctx = browser.new_context(storage_state=storage_state, user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36", viewport={"width": 1280, "height": 800})
+            page = ctx.new_page()
 
-    print(f"\n[apply] Done — attempted={results['attempted']}, "
-          f"success={results['success']}, skipped={results['skipped']}")
+            results["attempted"] += 1
+            job_resume = resume_path
+            tr = (job.get("tailored_resume_path") or "").strip()
+            if tr and Path(tr).exists():
+                job_resume = Path(tr)
+            print(f"[apply->{plat}] {title} @ {co} ({mode}) | resume={job_resume.name if job_resume else 'default'}")
+            ok = False
+            try:
+                if plat == "linkedin":
+                    ok = apply_linkedin_playwright(page, url, co, title, profile, job_resume, mode=mode)
+                elif plat == "naukri":
+                    ok = apply_naukri(page, url, co, title, profile, mode=mode, track=track)
+                elif plat == "instahyre":
+                    ok = apply_instahyre(page, url, co, title, profile, mode=mode)
+                elif plat == "indeed":
+                    ok = apply_indeed_playwright(page, url, co, title, profile, job_resume, mode=mode)
+            finally:
+                browser.close()
+
+            if ok:
+                results["success"] += 1
+                if mode == "auto":
+                    update_job_status(url, status="Applied")
+                    log(co, "Applied", "", f"auto-apply via {plat}", url)
+            time.sleep(delay_sec)
+
+    print(f"[apply] Done: {results}")
     return results
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Playwright Auto-Apply Engine.")
+    parser.add_argument("--platform", default=None, help="linkedin, naukri, indeed, instahyre")
+    parser.add_argument("--mode", choices=["review", "auto"], default="review")
+    parser.add_argument("--track", choices=["all", "swe", "testing"], default="all")
+    parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--url", default=None)
+    args = parser.parse_args()
+    if args.url:
+        run_single_url(args.url, mode=args.mode)
+    else:
+        batch_apply(source_filter=args.platform, limit=args.limit, confirm=(args.mode == "auto"), track=args.track)
