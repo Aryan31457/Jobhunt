@@ -128,13 +128,13 @@ elif PAGES[page] == "jobs":
         col1, col2 = st.columns(2)
         with col1:
             scraper = st.radio("Scraper",
-                ["⚡ Quick — jobspy (Indeed API, ~30s)",
-                 "🌐 Deep — obscura (JS-rendered, ~3 min)",
+                ["⚡ 7-Portal Playwright Scraper (Naukri, LinkedIn, Indeed, Instahyre, Cutshort, Foundit, Wellfound)",
+                 "🌐 Deep — Playwright Career Pages & Indeed India",
                  "🚀 Both — run everything"])
         with col2:
             st.info("""
-**Quick** — pulls 30–90 real listings from Indeed India.\n
-**Deep** — uses headless browser for JS-rendered sites + company career pages.
+**7-Portal Scraper** — scrapes real openings with fitness scores and filters.\n
+**Deep** — uses Playwright for JS-rendered sites + company career pages.
             """)
 
         if st.button("▶ Run Scraper", type="primary"):
@@ -144,7 +144,7 @@ elif PAGES[page] == "jobs":
             with st.spinner("Scraping…"):
                 counts = {}
                 log_lines = []
-                if "Quick" in scraper or "Both" in scraper:
+                if "7-Portal" in scraper or "Both" in scraper:
                     res, out = capture(run_all_scrapers)
                     counts.update(res)
                     log_lines.append(out)
@@ -310,17 +310,17 @@ elif PAGES[page] == "contacts":
                         domain = urlparse(co["website"]).netloc.replace("www.", "")
                         org, _ = capture(apollo_org_enrich, co["company"], domain)
                         if org and org.get("phone"):
-                            save_contact(co["company"], "Company Phone", org["phone"],
-                                         org.get("linkedin",""), "Company Contact", "apollo.io")
+                            save_contact(co["company"], "Company Phone", "",
+                                         org.get("linkedin",""), "Company Contact", "apollo.io", phone=org["phone"], phone_source="apollo.io")
                             found_phones += 1
                             total += 1
                     log_output.append(f"Apollo: {found_phones} company phones")
 
                 if "Team" in source_choice or "All" in source_choice:
-                    companies = load_companies(cats)
-                    for co in companies[:8]:
-                        scrape_team_page(co["company"], co["website"])
-                    log_output.append(f"Team-pages: scraped {min(len(companies),8)} companies")
+                    from contacts import extract_from_scraped_jobs
+                    found, _ = capture(extract_from_scraped_jobs)
+                    total += len(found or [])
+                    log_output.append(f"Scraped-job HR/Employee/Website extractor: {len(found or [])} contacts")
 
             st.success(f"Done! Added contacts to DB.")
             for line in log_output:
@@ -354,8 +354,9 @@ elif PAGES[page] == "contacts":
             st.caption(f"{len(filtered)} contacts | {(df['email'].str.len() > 3).sum()} with emails")
 
             filtered["emailed"] = filtered["email_sent"].map({0: "", 1: "✅"})
+            cols_to_show = [c for c in ["company","name","category","position","email","phone","linkedin_url","outreach_status","emailed"] if c in filtered.columns]
             st.dataframe(
-                filtered[["company","name","email","position","source","emailed"]],
+                filtered[cols_to_show],
                 use_container_width=True,
                 hide_index=True,
                 column_config={"emailed": st.column_config.TextColumn("Emailed")},

@@ -1,272 +1,225 @@
 #!/usr/bin/env python3
 """
-HUNTER — Fully Automated Job Hunting Pipeline
+HUNTER MASTER — Fully Automated Job Search, Contacts, Auto-Apply & Outreach CLI + Web UI.
 Usage: python main.py [command]
-
-── Job Scraping ──────────────────────────────────
-  leads        Generate LinkedIn people-search URLs
-  jobs         Scrape job listings (Indeed + obscura + career pages)
-  jobs-list    Browse scraped listings
-
-── Contact Finding ───────────────────────────────
-  contacts     Find HR & employee emails (Hunter.io + team pages + CSV)
-  contacts-list  Show all found contacts
-
-── Outreach ──────────────────────────────────────
-  email        Preview or send email to a contact
-  email-batch  Send emails to all uncontacted contacts (dry-run by default)
-  msg          Generate LinkedIn DM (copy-paste manually)
-  followup     Generate follow-up DM for non-replies
-
-── Auto-Apply ────────────────────────────────────
-  apply        Auto-apply to jobs from DB (Selenium, dry-run by default)
-
-── Tracking ──────────────────────────────────────
-  log          Log any activity manually
-  followups    Show contacts due for follow-up
-  recent       Last 20 activities
-  dash         Full dashboard
 """
 import sys
-from rich.console import Console
-from rich.prompt import Prompt, Confirm
+from pathlib import Path
 
-console = Console()
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+try:
+    from rich.console import Console
+    from rich.prompt import Confirm, Prompt
+    _console = Console()
+    def _print(msg: str):
+        _console.print(msg)
+except ImportError:
+    def _print(msg: str):
+        import re
+        print(re.sub(r"\[/?[a-zA-Z0-9_ ]+\]", "", msg))
+
+    class Prompt:
+        @staticmethod
+        def ask(text: str, default: str = "", choices: list | None = None) -> str:
+            suffix = f" [{'/'.join(choices)}]" if choices else ""
+            val = input(f"{text}{suffix} [{default}]: ").strip() or default
+            return val
+
+    class Confirm:
+        @staticmethod
+        def ask(text: str, default: bool = False) -> bool:
+            d = "Y/n" if default else "y/N"
+            ans = input(f"{text} ({d}): ").strip().lower()
+            if not ans:
+                return default
+            return ans in ("y", "yes")
 
 
-# ── Job scraping ───────────────────────────────────────────────────────────
+def cmd_web():
+    from web_app import run_server
+    run_server(host="127.0.0.1", port=8501, open_browser=True)
+
+
+def cmd_setup():
+    from setup_resume import run_setup
+    path = Prompt.ask("Resume file path (blank = auto-detect in resource/)", default="")
+    run_setup(file_path=path or None, interactive=True)
+
+
+def cmd_auth():
+    from setup_auth import authenticate_gmail, authenticate_platform, print_status
+    print_status()
+    plat = Prompt.ask("Authenticate platform", choices=["linkedin", "naukri", "instahyre", "indeed", "gmail", "all", "status"], default="linkedin")
+    if plat == "status":
+        print_status()
+    elif plat == "gmail":
+        authenticate_gmail()
+    elif plat == "all":
+        for p in ("linkedin", "naukri", "instahyre", "indeed"):
+            authenticate_platform(p)
+        authenticate_gmail()
+    else:
+        authenticate_platform(plat)
+
+
+def cmd_pipeline():
+    from pipeline import run_master_pipeline
+    track = Prompt.ask("Track", choices=["swe", "testing", "all"], default="swe")
+    mode = Prompt.ask("Apply mode", choices=["review", "auto"], default="review")
+    do_email = Confirm.ask("Include automated email outreach?", default=False)
+    do_li = Confirm.ask("Include LinkedIn connection/message outreach?", default=False)
+    outreach_mode = Prompt.ask("Outreach mode", choices=["review", "auto"], default="review") if (do_email or do_li) else "review"
+    run_master_pipeline(track=track, apply_mode=mode, do_email_outreach=do_email, do_linkedin_outreach=do_li, outreach_mode=outreach_mode)
+
 
 def cmd_leads():
     from leads import run
-    from rich.table import Table
-    from rich import box
-
-    console.print("\nFilter by category (leave blank = all companies):")
-    console.print("  [dim]Product | Service | Startup | Product Engineering | Analytics | Fintech | Mid-size[/]")
-    raw = Prompt.ask("Categories (comma-separated)", default="")
+    raw = Prompt.ask("Categories (comma-separated, blank = all + scraped jobs)", default="")
     cats = [c.strip() for c in raw.split(",") if c.strip()] or None
-
-    rows = run(categories=cats)
-    console.print(f"\n[green]Generated {len(rows)} lead search URLs.[/]")
-
-    t = Table(box=box.SIMPLE, border_style="dim", show_header=True)
-    t.add_column("Company",  style="cyan",  width=20)
-    t.add_column("Category", style="dim",   width=18)
-    t.add_column("Location", style="white", width=12)
-    t.add_column("Role",     style="green", width=22)
-    t.add_column("Careers",  style="blue")
-    for r in rows[:20]:
-        t.add_row(r["company"], r["category"], r["location"], r["role"], r["careers_url"])
-    if len(rows) > 20:
-        t.add_row(f"… +{len(rows)-20} more", "", "", "", "")
-    console.print(t)
-    console.print("[dim]Full list → data/leads.csv[/]")
+    rows = run(categories=cats, include_scraped_jobs=True)
+    _print(f"[green]Generated {len(rows)} lead search URLs -> data/leads.csv & hunter.db[/]")
 
 
 def cmd_jobs():
     from jobs import run_all_scrapers
-    from obscura_scraper import run_all as obscura_run_all
-
-    console.print("\n[bold]Choose scraper:[/]")
-    console.print("  [green]1.[/] Quick — jobspy  (Indeed API, ~30s, 30–90 jobs)")
-    console.print("  [green]2.[/] Deep  — obscura  (JS-rendered sites + career pages, ~3 min)")
-    console.print("  [green]3.[/] Both  — run everything")
-    choice = Prompt.ask("Choice", choices=["1", "2", "3"], default="1")
-
+    from obscura_scraper import run_all as deep_run
+    choice = Prompt.ask("1=7-Portal Playwright Scraper, 2=Deep Career Pages, 3=Both", choices=["1", "2", "3"], default="1")
+    track = Prompt.ask("Track", choices=["swe", "testing", "all"], default="swe")
     counts = {}
     if choice in ("1", "3"):
-        counts.update(run_all_scrapers())
+        counts.update(run_all_scrapers(track=track, include_links=False))
     if choice in ("2", "3"):
-        counts.update(obscura_run_all())
-
-    console.print("\n[green]Jobs collected:[/]")
-    for source, n in counts.items():
-        console.print(f"  {source:22s} → {n}")
-    console.print("[dim]Run: python3 main.py jobs-list[/]")
+        counts.update(deep_run())
+    _print(f"[green]Scraped counts:[/] {counts}")
 
 
 def cmd_jobs_list():
     from dashboard import show_jobs
-    unapplied = Confirm.ask("Show unapplied only?", default=True)
-    show_jobs(unapplied_only=unapplied)
+    show_jobs(unapplied_only=Confirm.ask("Show unapplied only?", default=True))
 
-
-# ── Contact finding ────────────────────────────────────────────────────────
 
 def cmd_contacts():
-    from rich.table import Table
-    from rich import box
-
-    console.print("\n[bold]Contact finder[/]")
-    console.print("  [green]1.[/] All companies (Hunter.io + team pages + CSV emails)")
-    console.print("  [green]2.[/] Specific categories only")
-    console.print("  [green]3.[/] CSV hiring emails only (instant, no API needed)")
-    choice = Prompt.ask("Choice", choices=["1", "2", "3"], default="3")
-
-    from contacts import run_all, load_csv_contacts
+    from contacts import extract_from_scraped_jobs, load_csv_contacts, run_all
+    choice = Prompt.ask("1=Extract from Scraped Jobs (HR/Employees/Email/Phone), 2=All (Scraped + CSV Companies), 3=CSV only", choices=["1", "2", "3"], default="1")
     if choice == "1":
-        n = run_all()
+        co = Prompt.ask("Specific company (blank = all scraped)", default="")
+        extract_from_scraped_jobs(target_company=co or None)
     elif choice == "2":
-        console.print("  [dim]Product | Service | Startup | Product Engineering | Analytics | Fintech[/]")
-        raw = Prompt.ask("Categories (comma-separated)", default="Startup,Product,Fintech")
-        cats = [c.strip() for c in raw.split(",") if c.strip()] or None
-        n = run_all(categories=cats)
+        run_all()
     else:
-        contacts = load_csv_contacts()
-        n = len(contacts)
-
-    console.print(f"\n[green]Found {n} contacts.[/]  Run: python3 main.py contacts-list")
+        load_csv_contacts()
 
 
 def cmd_contacts_list():
     from contacts import show_contacts
-    company = Prompt.ask("Filter by company (blank = all)", default="")
-    uncontacted = Confirm.ask("Show uncontacted only?", default=False)
-    show_contacts(company=company or None, uncontacted_only=uncontacted)
+    co = Prompt.ask("Filter by company (blank = all)", default="")
+    show_contacts(company=co or None, uncontacted_only=Confirm.ask("Uncontacted only?", default=False))
 
-
-# ── Email outreach ─────────────────────────────────────────────────────────
 
 def cmd_email():
     from outreach import preview_email, send_to_contact
     from tracker import get_contacts
-
-    console.print("\n[bold]Email outreach[/]")
     company = Prompt.ask("Company name")
-    contacts = get_contacts(company=company)
-
+    contacts = [c for c in get_contacts(company=company) if c.get("email")]
     if not contacts:
-        console.print(f"[yellow]No contacts for '{company}'. Run: python3 main.py contacts[/]")
+        _print(f"[yellow]No contacts with emails for '{company}'. Run contacts first.[/]")
         return
-
-    from rich.table import Table
-    from rich import box
-    t = Table(box=box.SIMPLE)
-    t.add_column("#"); t.add_column("Name"); t.add_column("Email"); t.add_column("Position")
     for i, c in enumerate(contacts, 1):
-        t.add_row(str(i), c["name"] or "—", c["email"] or "—", c["position"] or "—")
-    console.print(t)
-
-    idx = int(Prompt.ask("Pick contact #")) - 1
-    if idx < 0 or idx >= len(contacts):
-        console.print("[red]Invalid choice[/]"); return
-
-    contact = contacts[idx]
-    tmpl = Prompt.ask("Template", choices=["referral", "hr"], default="referral")
-    subject, body = preview_email(contact["name"], company, tmpl)
-
-    console.print(f"\n[bold]Subject:[/] {subject}")
-    console.print(f"[bold]To:[/] {contact['email']}")
-    console.print("─" * 60)
-    console.print(body)
-    console.print("─" * 60)
-
-    if not contact["email"]:
-        console.print("[red]No email for this contact.[/]"); return
-
-    dry = not Confirm.ask("\nSend this email now?", default=False)
+        print(f"  {i}. {c['name']} <{c['email']}> ({c.get('category','')})")
+    idx = int(Prompt.ask("Pick contact #", default="1")) - 1
+    contact = contacts[max(0, min(idx, len(contacts) - 1))]
+    tmpl = Prompt.ask("Template", choices=["referral", "hr"], default="hr")
+    subj, body = preview_email(contact["name"], company, tmpl, contact.get("job_role", ""))
+    print(f"\nSubject: {subj}\n{body}\n")
+    dry = not Confirm.ask("Send this email now?", default=False)
     send_to_contact(contact, template=tmpl, dry_run=dry)
 
 
 def cmd_email_batch():
     from outreach import batch_send
-
-    console.print("\n[bold]Batch email outreach[/]")
-    console.print("[yellow]This sends emails to ALL uncontacted contacts with known emails.[/]")
-
-    tmpl    = Prompt.ask("Template", choices=["referral", "hr"], default="hr")
+    tmpl = Prompt.ask("Template", choices=["hr", "referral"], default="hr")
     company = Prompt.ask("Filter by company (blank = all)", default="")
-    limit   = int(Prompt.ask("Max emails to send", default="10"))
-    dry     = not Confirm.ask("Send for real? (No = dry run preview)", default=False)
-
-    if not dry:
-        console.print("[bold red]⚠ This will send real emails via Gmail SMTP![/]")
-        if not Confirm.ask("Are you sure?", default=False):
-            console.print("Aborted."); return
-
+    limit = int(Prompt.ask("Max emails", default="10"))
+    dry = not Confirm.ask("Send for real?", default=False)
     batch_send(template=tmpl, dry_run=dry, company_filter=company or None, limit=limit)
 
 
-# ── LinkedIn DMs ───────────────────────────────────────────────────────────
+def cmd_linkedin():
+    from linkedin_outreach import run_outreach
+    mode = Prompt.ask("Mode", choices=["review", "auto"], default="review")
+    action = Prompt.ask("Action", choices=["all", "connect", "message"], default="all")
+    category = Prompt.ask("Category", choices=["all", "hr", "employee"], default="all")
+    company = Prompt.ask("Filter company (blank = all)", default="")
+    limit = int(Prompt.ask("Max actions", default="5"))
+    run_outreach(mode=mode, action=action, category=category, company=company or None, limit=limit)
+
 
 def cmd_msg():
     from messages import print_message
-    name     = Prompt.ask("Contact's first name")
-    company  = Prompt.ask("Company")
+    from tracker import log
+    name = Prompt.ask("Contact first name")
+    company = Prompt.ask("Company")
     msg_type = Prompt.ask("Type", choices=["referral", "followup", "cold"], default="referral")
-    msg      = print_message(msg_type, name, company)
-    if Confirm.ask("\nLog this DM as sent?", default=False):
-        from tracker import log
-        action = "Follow-up Sent" if msg_type == "followup" else "DM Sent"
-        log(company=company, action=action, contact=name)
+    print_message(msg_type, name, company)
+    if Confirm.ask("Log DM as sent?", default=False):
+        log(company, "Follow-up Sent" if msg_type == "followup" else "DM Sent", name)
 
 
 def cmd_followup():
     from dashboard import show_followups
     from messages import print_message
     from tracker import log
-
     show_followups()
-    console.print()
-    name = Prompt.ask("Contact name for follow-up (blank to skip)", default="")
+    name = Prompt.ask("Contact name (blank to skip)", default="")
     if not name:
         return
     company = Prompt.ask("Company")
     print_message("followup", name, company)
     if Confirm.ask("Log follow-up as sent?", default=True):
-        log(company=company, action="Follow-up Sent", contact=name)
+        log(company, "Follow-up Sent", name)
 
-
-# ── Auto-apply ─────────────────────────────────────────────────────────────
 
 def cmd_apply():
-    from apply import batch_apply, apply_indeed, apply_linkedin
-
-    console.print("\n[bold]Auto-Apply[/]")
-    console.print("  [green]1.[/] Batch apply to jobs from DB  (Selenium, dry-run by default)")
-    console.print("  [green]2.[/] Apply to a specific job URL")
-    choice = Prompt.ask("Choice", choices=["1", "2"], default="1")
-
-    if choice == "1":
-        limit = int(Prompt.ask("Max jobs to attempt", default="5"))
-        src   = Prompt.ask("Filter source (indeed/linkedin/blank=all)", default="")
-
-        console.print("\n[bold yellow]⚠ DRY RUN by default — review output before confirming.[/]")
-        dry = not Confirm.ask("Run for real (submit applications)?", default=False)
-        if not dry:
-            console.print("[bold red]⚠ This will actually submit job applications![/]")
-            if not Confirm.ask("100% sure?", default=False):
-                console.print("Aborted."); return
-
-        batch_apply(source_filter=src or None, limit=limit, confirm=not dry)
-
+    from apply import batch_apply, run_single_url
+    url = Prompt.ask("Specific Job URL (blank = batch apply from DB)", default="")
+    mode = Prompt.ask("Mode", choices=["review", "auto"], default="review")
+    if url:
+        run_single_url(url, mode=mode)
     else:
-        url = Prompt.ask("Job URL")
-        src = "indeed" if "indeed" in url else ("linkedin" if "linkedin" in url else "")
-        if not src:
-            src = Prompt.ask("Source type", choices=["indeed", "linkedin"])
-
-        dry = not Confirm.ask("Submit for real?", default=False)
-        if src == "indeed":
-            apply_indeed(url, confirm=not dry)
-        else:
-            apply_linkedin(url, confirm=not dry)
+        plat = Prompt.ask("Filter platform (linkedin/naukri/indeed/instahyre, blank = all)", default="")
+        limit = int(Prompt.ask("Max jobs", default="5"))
+        batch_apply(source_filter=plat or None, limit=limit, confirm=(mode == "auto"))
 
 
-# ── Tracking ───────────────────────────────────────────────────────────────
+def cmd_outcomes():
+    from check_gmail import check_gmail_outcomes
+    check_gmail_outcomes()
+
+
+def cmd_open_job():
+    from open_job import open_in_chrome, format_url_for_member
+    from tracker import get_jobs
+    jobs = get_jobs(unapplied_only=True)
+    if not jobs:
+        print("[!] No unapplied jobs.")
+        return
+    for i, j in enumerate(jobs[:20], 1):
+        print(f"  [{i}] {j['company']} - {j['title']} ({j['source']})")
+    idx = int(Prompt.ask("Open #", default="1")) - 1
+    j = jobs[max(0, min(idx, len(jobs) - 1))]
+    open_in_chrome(format_url_for_member(j["url"], j["source"]))
+
 
 def cmd_log():
     from tracker import log
     company = Prompt.ask("Company")
-    contact = Prompt.ask("Contact name (optional)", default="")
-    action  = Prompt.ask(
-        "Action",
-        choices=["DM Sent", "Follow-up Sent", "Reply Received", "Applied",
-                 "Interview", "Rejected", "Offer", "Not Interested", "Email Sent"],
-    )
-    notes = Prompt.ask("Notes (optional)", default="")
-    url   = Prompt.ask("URL (optional)", default="")
-    log(company=company, action=action, contact=contact, notes=notes, url=url)
+    contact = Prompt.ask("Contact (optional)", default="")
+    action = Prompt.ask("Action", choices=["DM Sent", "Follow-up Sent", "Reply Received", "Applied", "Interview", "Rejected", "Offer", "Email Sent", "Connection Sent"])
+    notes = Prompt.ask("Notes", default="")
+    log(company, action, contact, notes)
 
 
 def cmd_dash():
@@ -284,67 +237,53 @@ def cmd_followups():
     show_followups()
 
 
-# ── Command registry ───────────────────────────────────────────────────────
-
 COMMANDS = {
-    # scraping
-    "leads":         (cmd_leads,         "Generate LinkedIn people-search URLs → CSV"),
-    "jobs":          (cmd_jobs,          "Scrape jobs (Indeed + obscura + career pages)"),
-    "jobs-list":     (cmd_jobs_list,     "Browse scraped job listings"),
-    # contacts
-    "contacts":      (cmd_contacts,      "Find HR & employee emails"),
-    "contacts-list": (cmd_contacts_list, "Show all found contacts"),
-    # outreach
+    "web":           (cmd_web,           "Launch Master Web UI & Dashboard (http://127.0.0.1:8501)"),
+    "pipeline":      (cmd_pipeline,      "Run full automated pipeline (Scrape -> Apply -> Contacts -> Outreach)"),
+    "setup":         (cmd_setup,         "Parse resume & build dynamic profile/pipeline configs"),
+    "auth":          (cmd_auth,          "Authenticate LinkedIn, Naukri, Instahyre, Indeed & Gmail"),
+    "jobs":          (cmd_jobs,          "Scrape jobs across 7 portals + company career pages"),
+    "jobs-list":     (cmd_jobs_list,     "Browse scraped jobs"),
+    "leads":         (cmd_leads,         "Generate LinkedIn people-search URLs"),
+    "contacts":      (cmd_contacts,      "Extract HR, employee profiles, emails & phones"),
+    "contacts-list": (cmd_contacts_list, "Show all extracted contacts"),
+    "apply":         (cmd_apply,         "Playwright auto-apply (LinkedIn, Naukri, Indeed, Instahyre)"),
     "email":         (cmd_email,         "Preview / send email to a contact"),
-    "email-batch":   (cmd_email_batch,   "Batch-send emails to all uncontacted contacts"),
-    "msg":           (cmd_msg,           "Generate LinkedIn DM (copy-paste manually)"),
-    "followup":      (cmd_followup,      "Generate follow-up DM for non-replies"),
-    # apply
-    "apply":         (cmd_apply,         "Auto-apply to jobs via Selenium (dry-run by default)"),
-    # tracking
-    "log":           (cmd_log,           "Log any activity manually"),
+    "email-batch":   (cmd_email_batch,   "Batch-send emails to uncontacted contacts"),
+    "linkedin":      (cmd_linkedin,      "LinkedIn automated Connect + Note & Message templates"),
+    "msg":           (cmd_msg,           "Generate LinkedIn DM"),
+    "followup":      (cmd_followup,      "Generate follow-up DM"),
+    "outcomes":      (cmd_outcomes,      "Scan Gmail & Instahyre for replies / interviews"),
+    "open-job":      (cmd_open_job,      "Open a tracked job in Chrome"),
+    "log":           (cmd_log,           "Log activity manually"),
     "followups":     (cmd_followups,     "Show contacts due for follow-up"),
     "recent":        (cmd_recent,        "Last 20 activities"),
-    "dash":          (cmd_dash,          "Full dashboard"),
+    "dash":          (cmd_dash,          "Terminal dashboard"),
 }
 
 
 def show_help():
-    console.print("\n[bold cyan]HUNTER[/] — Automated Job Hunting Pipeline\n")
-    sections = [
-        ("Job Scraping",   ["leads", "jobs", "jobs-list"]),
-        ("Contact Finding",["contacts", "contacts-list"]),
-        ("Outreach",       ["email", "email-batch", "msg", "followup"]),
-        ("Auto-Apply",     ["apply"]),
-        ("Tracking",       ["log", "followups", "recent", "dash"]),
-    ]
-    for section, cmds in sections:
-        console.print(f"  [bold dim]{section}[/]")
-        for cmd in cmds:
-            _, desc = COMMANDS[cmd]
-            console.print(f"    [green]{cmd:<16}[/] {desc}")
-        console.print()
+    print("\nHUNTER MASTER — Free Automated Job Suite\n")
+    for cmd, (_, desc) in COMMANDS.items():
+        print(f"  {cmd:<16} {desc}")
 
 
 def interactive_menu():
-    console.print("\n[bold cyan]HUNTER[/] — What do you want to do?\n")
+    print("\nHUNTER MASTER — Choose an action:\n")
     items = list(COMMANDS.items())
     for i, (cmd, (_, desc)) in enumerate(items, 1):
-        console.print(f"  [dim]{i:>2}.[/] [green]{cmd:<16}[/] {desc}")
-    console.print("   [dim]0.[/]  exit\n")
-
+        print(f"  {i:>2}. {cmd:<16} {desc}")
+    print("   0. exit\n")
     choice = Prompt.ask("Choose", default="1")
     if choice == "0":
         return
     try:
-        idx = int(choice) - 1
-        fn, _ = items[idx][1]
-        fn()
+        items[int(choice) - 1][1][0]()
     except (ValueError, IndexError):
         if choice in COMMANDS:
             COMMANDS[choice][0]()
         else:
-            console.print("[red]Unknown choice.[/]")
+            print("Unknown choice.")
 
 
 if __name__ == "__main__":
@@ -355,6 +294,6 @@ if __name__ == "__main__":
     elif sys.argv[1] in COMMANDS:
         COMMANDS[sys.argv[1]][0]()
     else:
-        console.print(f"[red]Unknown command: {sys.argv[1]}[/]")
+        print(f"Unknown command: {sys.argv[1]}")
         show_help()
         sys.exit(1)
