@@ -208,6 +208,17 @@ a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
       </div>
     </div>
 
+    <div class="card">
+      <h3>⏰ Automatic Twice-Daily PC Scheduler (09:30 AM &amp; 05:30 PM Peak Windows)</h3>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <div id="schedStatus" style="font-size:13px;color:var(--muted)">Loading schedule status...</div>
+        <div class="row">
+          <button class="ok" onclick="installSchedule()">✅ Enable 2x Daily Auto-Run (09:30 &amp; 17:30)</button>
+          <button class="danger" onclick="removeSchedule()">🛑 Disable Scheduler</button>
+        </div>
+      </div>
+    </div>
+
     <div class="row">
       <div class="card col">
         <h3>🕐 Recent Activity</h3>
@@ -236,8 +247,8 @@ a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
       </div>
       <hr style="border-color:var(--border);margin:14px 0"/>
       <div class="row">
-        <div class="col"><label>Batch Apply Platform<select id="applyPlat"><option value="">All</option><option value="linkedin">LinkedIn</option><option value="naukri">Naukri</option><option value="indeed">Indeed</option><option value="instahyre">Instahyre</option></select></label></div>
-        <div class="col"><label>Apply Mode<select id="applyMode"><option value="review">Review (Screenshots)</option><option value="auto">Auto Submit</option></select></label></div>
+        <div class="col"><label>Batch Apply Platform<select id="applyPlat"><option value="">All Direct (Naukri + LinkedIn + Instahyre)</option><option value="linkedin">LinkedIn Easy Apply</option><option value="naukri">Naukri Direct</option><option value="instahyre">Instahyre</option><option value="indeed">Indeed</option></select></label></div>
+        <div class="col"><label>Apply Mode<select id="applyMode"><option value="auto" selected>Auto Submit (Direct)</option><option value="review">Review (Screenshots)</option></select></label></div>
         <div class="col"><label>Limit<input type="number" id="applyLimit" value="5" min="1" max="50"/></label></div>
         <div class="col" style="padding-top:12px"><button class="warn" onclick="batchApply()">🤖 Run Auto-Apply</button></div>
       </div>
@@ -722,8 +733,23 @@ function runLinkedInOutreach(){
 }
 function checkOutcomes(){ trigger('/api/outreach/check',{}); }
 function launchAuth(plat){ trigger('/api/auth/login',{platform:plat}); }
+async function refreshSchedule(){
+  const d = await api('/api/schedule');
+  const tasks = d.tasks || [];
+  document.getElementById('schedStatus').innerHTML = tasks.length
+    ? tasks.map(t=>`<span class="badge ok" style="margin-right:8px">🟢 ${esc(t.name)} | State: ${esc(t.state)} | Next: ${esc(t.next_run)}</span>`).join('')
+    : '<span class="badge warn">Not scheduled yet</span>';
+}
+async function installSchedule(){
+  await api('/api/schedule','POST',{action:'install'});
+  await refreshSchedule();
+}
+async function removeSchedule(){
+  await api('/api/schedule','POST',{action:'remove'});
+  await refreshSchedule();
+}
 
-function refreshAll(){ refreshOverview(); refreshJobs(); refreshContacts(); refreshOutreach(); refreshScreenshots(); }
+function refreshAll(){ refreshOverview(); refreshJobs(); refreshContacts(); refreshOutreach(); refreshScreenshots(); refreshSchedule(); }
 refreshAll(); loadSettings();
 </script>
 </body>
@@ -836,6 +862,11 @@ class HunterHandler(BaseHTTPRequestHandler):
         if path == "/api/task":
             with _TASK_LOCK:
                 self._send_json(dict(_TASK_STATE))
+            return
+
+        if path == "/api/schedule":
+            from scheduler import get_schedule_status
+            self._send_json({"tasks": get_schedule_status()})
             return
 
         self.send_error(404)
@@ -1034,6 +1065,19 @@ class HunterHandler(BaseHTTPRequestHandler):
             from setup_auth import authenticate_platform
             ok = _start_background_task(f"Browser Auth: {plat}", authenticate_platform, plat)
             self._send_json({"started": ok, "error": "" if ok else "Another task is already running."})
+            return
+
+        if path == "/api/schedule":
+            from scheduler import get_schedule_status, install_daily_tasks, remove_daily_tasks
+            act = body.get("action", "status")
+            if act == "install":
+                res = install_daily_tasks()
+                self._send_json({"ok": all(r.get("installed") for r in res), "results": res, "tasks": get_schedule_status()})
+            elif act == "remove":
+                cnt = remove_daily_tasks()
+                self._send_json({"ok": True, "removed": cnt, "tasks": get_schedule_status()})
+            else:
+                self._send_json({"ok": True, "tasks": get_schedule_status()})
             return
 
         self.send_error(404)

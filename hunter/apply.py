@@ -42,10 +42,17 @@ def _safe_attach_resume(container, resume_path: Path | None):
         pass
 
 
+def _safe_slug(text: str, max_len: int = 32) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", (text or "item").strip()).strip("_")[:max_len] or "item"
+
+
 def apply_instahyre(page, job_url: str, company: str, role: str, profile: dict, mode: str = "review") -> bool:
     target_url = job_url if "instahyre.com/job" in job_url else "https://www.instahyre.com/candidate/opportunities/?matching=true"
     page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
     time.sleep(2.5)
+    if "/login" in page.url.lower():
+        print("[!] Instahyre login required. Run: python setup_auth.py --platform instahyre")
+        return False
     if "opportunities" in page.url:
         card = page.locator(f".opportunity-card:has-text('{company}'), .job-card:has-text('{company}')").first
         if card.count() > 0 and card.is_visible():
@@ -64,25 +71,37 @@ def apply_instahyre(page, job_url: str, company: str, role: str, profile: dict, 
             break
     if not apply_button:
         return False
+    href = (apply_button.get_attribute("href") or "").lower()
+    if href.startswith("http") and "instahyre.com" not in href:
+        update_job_status(job_url, status="Ready to Apply (External)")
+        return False
+
+    safe_co = _safe_slug(company, 28)
+    safe_ro = _safe_slug(role, 24)
+    company_dir = APPLICATIONS_DIR / safe_co
+    company_dir.mkdir(parents=True, exist_ok=True)
 
     apply_button.click()
     time.sleep(2)
-    company_dir = APPLICATIONS_DIR / re.sub(r"[^A-Za-z0-9_-]+", "_", company)
-    company_dir.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=str(company_dir / f"{company}_instahyre_review.png"))
+    if any(tok in page.url.lower() for tok in ("/login", "/signup")) or page.locator("[ng-if='showSignupModal'], .application-modal-backdrop").count() > 0:
+        print("[!] Instahyre signup/login modal detected — refresh session with: python setup_auth.py --platform instahyre")
+        return False
+    page.screenshot(path=str(company_dir / f"{safe_co}_{safe_ro}_instahyre_review.png"))
     if mode == "review":
         return True
 
-    confirm_btn = page.locator("button:has-text('Send application'), button:has-text('Apply now'), button.btn-primary:has-text('Apply')").first
+    confirm_btn = page.locator("button:has-text('Send application'), button.btn-primary:has-text('Apply')").first
     if confirm_btn.count() > 0 and confirm_btn.is_visible():
-        confirm_btn.click()
-        time.sleep(2.5)
-    page.screenshot(path=str(company_dir / f"{company}_instahyre_submitted.png"))
-    return True
-
-
-def _safe_slug(text: str, max_len: int = 32) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", (text or "item").strip()).strip("_")[:max_len] or "item"
+        try:
+            confirm_btn.click(timeout=5000)
+            time.sleep(2.5)
+        except Exception:
+            pass
+    page.screenshot(path=str(company_dir / f"{safe_co}_{safe_ro}_instahyre_submitted.png"))
+    post_txt = (page.locator("body").inner_text() if page.locator("body").count() > 0 else "").lower()
+    return any(tok in post_txt for tok in ("applied", "application sent", "already applied")) or (
+        page.locator("#apply-btn, button:has-text('Apply')").count() == 0
+    )
 
 
 def apply_naukri(page, job_url: str, company: str, role: str, profile: dict, mode: str = "review", track: str = "all") -> bool:
@@ -538,6 +557,9 @@ def batch_apply(source_filter: str | None = None, limit: int = 10, confirm: bool
                     ok = apply_instahyre(page, url, co, title, profile, mode=mode)
                 elif plat == "indeed":
                     ok = apply_indeed_playwright(page, url, co, title, profile, job_resume, mode=mode)
+            except Exception as e:
+                print(f"[!] Apply error ({plat} / {co}): {e}")
+                ok = False
             finally:
                 browser.close()
 

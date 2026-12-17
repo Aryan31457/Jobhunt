@@ -110,9 +110,9 @@ DEFAULT_PIPELINE_CONFIG = {
     },
     "pipeline": {
         "default_track": "swe",
-        "apply_mode": "review",
-        "auto_apply_platforms": ["naukri", "linkedin"],
-        "queue_only_platforms": ["indeed", "instahyre", "cutshort", "foundit", "wellfound"],
+        "apply_mode": "auto",
+        "auto_apply_platforms": ["naukri", "linkedin", "instahyre"],
+        "queue_only_platforms": ["indeed", "cutshort", "foundit", "wellfound"],
         "max_apply_per_execution": {
             "naukri": 30,
             "linkedin": 20,

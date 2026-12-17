@@ -23,6 +23,7 @@ import outreach
 import pipeline
 import rate_limiter
 import resume_customizer
+import scheduler
 import setup_resume
 import tracker
 import web_app
@@ -255,6 +256,12 @@ class TestHunterMasterSuite(unittest.TestCase):
                 atts = pipeline.build_report_attachments()
                 self.assertTrue(any(a.endswith("pipeline_activity_logs.csv") for a in atts))
                 self.assertTrue(any(a.endswith("outreach_proofs_bundle.zip") for a in atts))
+
+    def test_scheduler_task_definitions(self):
+        defs = scheduler.build_task_definitions(("09:30", "17:30"))
+        self.assertEqual([d["name"] for d in defs], ["HunterMasterPipeline_0930", "HunterMasterPipeline_1730"])
+        self.assertEqual([d["time"] for d in defs], ["09:30", "17:30"])
+        self.assertTrue(all("--run-now" in d["arguments"] for d in defs))
 
 
 if __name__ == "__main__":
