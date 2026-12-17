@@ -263,7 +263,8 @@ a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
         <div class="col"><label>Target Company (blank = companies from extracted jobs)<input id="ctCompany" placeholder="e.g. BlackRock or leave blank"/></label></div>
         <div class="col"><label>Max Companies<input type="number" id="ctMax" value="8" min="1" max="30"/></label></div>
         <div class="col" style="padding-top:12px">
-          <button onclick="extractContacts()">🔍 Extract Company HR &amp; Employees</button>
+          <label style="display:flex;align-items:center;gap:6px;margin-bottom:8px"><input type="checkbox" id="ctAutoConnect" checked style="width:auto"/> Send LinkedIn Connect Requests (HR &amp; Employees)</label>
+          <button onclick="extractContacts()">🔍 Extract Contacts &amp; Send LinkedIn Connects</button>
           <button class="sec" onclick="extractCsvContacts()">📄 Load CSV Emails</button>
           <button class="sec" onclick="generateLeads()">🔗 Generate Leads URLs</button>
         </div>
@@ -680,7 +681,9 @@ async function markApplied(url){ await api('/api/jobs/status','POST',{url, statu
 function extractContacts(){
   trigger('/api/contacts/extract',{
     company: document.getElementById('ctCompany').value.trim()||null,
-    max_companies: parseInt(document.getElementById('ctMax').value||'8',10)
+    max_companies: parseInt(document.getElementById('ctMax').value||'8',10),
+    auto_connect: document.getElementById('ctAutoConnect').checked,
+    connect_mode: 'auto'
   });
 }
 function extractCsvContacts(){ trigger('/api/contacts/extract',{csv_only:true}); }
@@ -920,15 +923,17 @@ class HunterHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/contacts/extract":
-            from contacts import extract_from_scraped_jobs, load_csv_contacts
+            from contacts import extract_and_connect_outreach, load_csv_contacts
             if body.get("csv_only"):
                 ok = _start_background_task("Load CSV Contacts", load_csv_contacts)
             else:
                 ok = _start_background_task(
-                    "HR & Employee Contact Extractor",
-                    extract_from_scraped_jobs,
+                    "HR & Employee Contact Extraction + LinkedIn Connect",
+                    extract_and_connect_outreach,
                     target_company=body.get("company"),
                     max_companies=int(body.get("max_companies", 8)),
+                    connect_linkedin=body.get("auto_connect", True),
+                    connect_mode=body.get("connect_mode", "auto"),
                 )
             self._send_json({"started": ok, "error": "" if ok else "Another task is already running."})
             return

@@ -183,6 +183,13 @@ def _send_linkedin_connection(page, contact: dict, note_text: str, send_note: bo
         if not sent:
             return "Failed"
         time.sleep(2.5)
+        if modal.count() > 0 and modal.is_visible():
+            email_inp = modal.locator("input[name='email'], input[type='email']").first
+            if email_inp.count() > 0 and email_inp.is_visible():
+                dismiss = modal.locator("button[aria-label='Dismiss'], button:has-text('Cancel')").first
+                if dismiss.count() > 0 and dismiss.is_visible():
+                    dismiss.click()
+                return "Failed"
         page.screenshot(path=str(OUTREACH_DIR / f"{base}_connect_sent.png"))
         return "Connection Sent"
 

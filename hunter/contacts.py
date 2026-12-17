@@ -741,10 +741,15 @@ def _parse_linkedin_person_cards(page, limit: int, default_category: str) -> lis
             lines = [l.strip() for l in card_text.splitlines() if l.strip()]
             name = ""
             for ln in lines:
-                if "linkedin member" in ln.lower():
+                low_ln = ln.lower()
+                if "linkedin member" in low_ln:
                     name = ""
                     break
-                if re.match(r"^(•\s*)?(1st|2nd|3rd\+?)$", ln, re.I) or ln.lower() in ("view", "connect", "message", "follow", "pending"):
+                if (
+                    re.match(r"^(•\s*)?(1st|2nd|3rd\+?)$", ln, re.I)
+                    or low_ln in ("view", "connect", "message", "follow", "pending")
+                    or any(tok in low_ln for tok in ("follows this page", "followers", "mutual connection", "connections"))
+                ):
                     continue
                 name = re.sub(r"\s*•\s*(1st|2nd|3rd\+?)$", "", ln, flags=re.I).strip()
                 break
@@ -1091,6 +1096,42 @@ def extract_from_scraped_jobs(
     return all_found
 
 
+def extract_and_connect_outreach(
+    target_company: str | None = None,
+    max_companies: int | None = None,
+    connect_linkedin: bool | None = None,
+    connect_mode: str | None = None,
+    connect_limit: int | None = None,
+    headless: bool = True,
+) -> dict:
+    """Extract HR & employee contacts for target companies, then send LinkedIn connection requests."""
+    cfg = load_pipeline_config()
+    extract_cfg = cfg.get("contact_extraction", {})
+    li_cfg = cfg.get("linkedin_outreach", {})
+    do_connect = bool(extract_cfg.get("auto_connect_linkedin", True)) if connect_linkedin is None else bool(connect_linkedin)
+    eff_mode = connect_mode or extract_cfg.get("connect_mode") or (
+        "auto" if li_cfg.get("mode", "auto") == "auto" else "auto"
+    )
+
+    found = extract_from_scraped_jobs(
+        target_company=target_company,
+        max_companies=max_companies,
+        headless=headless,
+    )
+    connect_stats = {"connected": 0, "messaged": 0, "previewed": 0, "skipped": 0, "failed": 0}
+    if do_connect:
+        from linkedin_outreach import run_outreach
+        connect_stats = run_outreach(
+            mode=eff_mode,
+            action="connect",
+            category="all",
+            company=target_company,
+            limit=connect_limit,
+            headless=headless,
+        )
+    return {"contacts_extracted": len(found), "linkedin_connect": connect_stats}
+
+
 def run_all(categories: list[str] | None = None, include_scraped_jobs: bool = True, max_companies: int = 10) -> int:
     csv_contacts = load_csv_contacts()
     total = len(csv_contacts)
@@ -1148,13 +1189,21 @@ def show_contacts(company: str | None = None, uncontacted_only: bool = False):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Extract HR, employee, email, and phone contacts.")
+    parser = argparse.ArgumentParser(description="Extract HR, employee, email, and phone contacts and send LinkedIn connection requests.")
     parser.add_argument("--company", default=None)
     parser.add_argument("--max-companies", type=int, default=10)
     parser.add_argument("--visible", action="store_true")
     parser.add_argument("--csv-only", action="store_true")
+    parser.add_argument("--no-connect", action="store_true", help="Skip automatic LinkedIn Connect requests after extraction")
+    parser.add_argument("--connect-mode", choices=["auto", "review"], default="auto")
     args = parser.parse_args()
     if args.csv_only:
         print(f"Loaded {len(load_csv_contacts())} CSV contacts")
     else:
-        extract_from_scraped_jobs(target_company=args.company, max_companies=args.max_companies, headless=not args.visible)
+        print(extract_and_connect_outreach(
+            target_company=args.company,
+            max_companies=args.max_companies,
+            connect_linkedin=not args.no_connect,
+            connect_mode=args.connect_mode,
+            headless=not args.visible,
+        ))

@@ -179,6 +179,14 @@ class TestHunterMasterSuite(unittest.TestCase):
         self.assertFalse(outreach._is_outreach_eligible_email("applicantaccessibility@schwab.com"))
         self.assertTrue(outreach._is_outreach_eligible_email("priya.singh@schwab.com"))
 
+        with patch.object(contacts, "extract_from_scraped_jobs", return_value=[{"name": "Priya", "category": "HR"}]) as m_ext, \
+             patch.object(linkedin_outreach, "run_outreach", return_value={"connected": 2, "messaged": 0, "previewed": 0, "skipped": 0, "failed": 0}) as m_li:
+            res = contacts.extract_and_connect_outreach(target_company="Acme", max_companies=5, connect_linkedin=True, connect_mode="auto")
+            m_ext.assert_called_once()
+            m_li.assert_called_once_with(mode="auto", action="connect", category="all", company="Acme", limit=None, headless=True)
+            self.assertEqual(res["contacts_extracted"], 1)
+            self.assertEqual(res["linkedin_connect"]["connected"], 2)
+
     def test_resume_parser_and_web_dashboard_api(self):
         parsed = setup_resume.parse_resume_locally("Alex Verma\nalex@example.com\n+91 9876543210\nPython FastAPI Docker SQL Bangalore\n2 years of experience")
         self.assertEqual(parsed["name"], "Alex Verma")

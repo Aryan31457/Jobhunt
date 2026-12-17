@@ -156,6 +156,8 @@ DEFAULT_PIPELINE_CONFIG = {
     },
     "contact_extraction": {
         "enabled": True,
+        "auto_connect_linkedin": True,
+        "connect_mode": "auto",
         "max_companies_per_run": 10,
         "max_hr_per_company": 5,
         "max_employees_per_company": 5,
