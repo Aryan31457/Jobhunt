@@ -1,64 +1,88 @@
-import csv, os
+"""Dynamic configuration bridge for Hunter Master Suite."""
+import csv
+import os
+from config_loader import (
+    COMPANIES_CSV_PATH,
+    PLACEHOLDER_EMAILS,
+    PLACEHOLDER_PASSWORDS,
+    find_resume_file,
+    load_env_files,
+    load_pipeline_config,
+    load_profile,
+)
 
-# ── Your profile ───────────────────────────────────────────────────────────
-YOUR_NAME       = "Aryan Singh"
-YOUR_ROLE       = "Backend Developer (Python | Django | FastAPI | Celery | Docker) — IIIT Una, B.Tech CS '26"
-YOUR_LINKEDIN   = "https://www.linkedin.com/in/aryan-singh31457/"
-YOUR_COLLEGE    = "IIIT Una"
-YOUR_CGPA       = "8.14"
-YOUR_DSA        = "1000+ DSA problems, CodeChef 3-star (1753), Codeforces Pupil (1235)"
-YOUR_INTERNSHIP = "SWE Intern @ 314e Corporation (backend pipelines, ETL, SQL optimization)"
-YOUR_HACKATHONS = "1st at E-Summit Hackathon (100+ teams), 3rd at Fintech Hackathon (200+ teams)"
-YOUR_STACK      = "Python, Django, FastAPI, Celery, Redis, Docker, AWS, SQL"
+load_env_files()
 
-# ── Contact & apply info (used by outreach + auto-apply) ──────────────────
-YOUR_EMAIL      = "your.email@gmail.com"          # Gmail you send FROM
-YOUR_PHONE      = "+91-XXXXXXXXXX"
-RESUME_PDF      = os.path.join(os.path.dirname(__file__), "Aryan_SDE_RESUME.pdf")
+_profile = load_profile(exit_on_missing=False)
+_cfg = load_pipeline_config()
 
-# ── API keys (all free tiers, no credit card) ─────────────────────────────
-# Hunter.io  → https://hunter.io          free: 25 domain searches/month
-HUNTER_API_KEY  = ""
+YOUR_NAME = _profile.get("name") or "Candidate"
+YOUR_ROLE = _profile.get("current_role") or "Software Engineer"
+YOUR_LINKEDIN = _profile.get("linkedin_url") or ""
+YOUR_GITHUB = _profile.get("github_url") or ""
+YOUR_COLLEGE = _profile.get("college") or ""
+YOUR_CGPA = _profile.get("cgpa") or ""
+YOUR_DSA = _profile.get("dsa_summary") or ""
+YOUR_INTERNSHIP = _profile.get("experience_summary") or ""
+YOUR_HACKATHONS = _profile.get("achievements") or ""
+YOUR_STACK = ", ".join(_profile.get("skills") or ["Python", "SQL", "Git"])
 
-# Apollo.io  → https://app.apollo.io      free: 50 email credits/month
-# Settings → Integrations → API Keys → Create Key
-APOLLO_API_KEY  = "10MdSEVT2NvF6ex9-wHqDg"
+_raw_email = (_profile.get("email") or os.getenv("GMAIL_USER") or "").strip()
+YOUR_EMAIL = "" if _raw_email in PLACEHOLDER_EMAILS else _raw_email
+YOUR_PHONE = (_profile.get("phone") or "").strip()
 
-# Snov.io    → https://app.snov.io        free: 50 credits/month
-# Settings → API → Client ID + Secret
-SNOV_CLIENT_ID     = ""
-SNOV_CLIENT_SECRET = ""
+_resume = find_resume_file(_profile)
+RESUME_PDF = str(_resume) if _resume else ""
 
-# ── Gmail SMTP (for email outreach) ───────────────────────────────────────
-# Generate an App Password: Google Account → Security → App Passwords
-GMAIL_ADDRESS       = YOUR_EMAIL
-GMAIL_APP_PASSWORD  = ""   # 16-char app password, NOT your Google password
+# Optional free-tier API keys (loaded from .env; never hardcoded)
+HUNTER_API_KEY = os.getenv("HUNTER_API_KEY", "").strip()
+APOLLO_API_KEY = os.getenv("APOLLO_API_KEY", "").strip()
+SNOV_CLIENT_ID = os.getenv("SNOV_CLIENT_ID", "").strip()
+SNOV_CLIENT_SECRET = os.getenv("SNOV_CLIENT_SECRET", "").strip()
 
-# ── Company CSV ───────────────────────────────────────────────────────────
-_CSV = os.path.join(os.path.dirname(__file__), "data", "companies.csv")
+# Gmail SMTP (App password from .env)
+_gmail_addr = (
+    os.getenv("GMAIL_USER")
+    or _cfg.get("candidate", {}).get("gmail_sender")
+    or YOUR_EMAIL
+).strip()
+GMAIL_ADDRESS = "" if _gmail_addr in PLACEHOLDER_EMAILS else _gmail_addr
+
+_gmail_pw = (os.getenv("GMAIL_APP_PASSWORD") or "").strip()
+GMAIL_APP_PASSWORD = "" if _gmail_pw in PLACEHOLDER_PASSWORDS else _gmail_pw
+
+_CSV = str(COMPANIES_CSV_PATH)
 
 
 def load_companies(categories: list[str] | None = None) -> list[dict]:
-    with open(_CSV, newline="") as f:
+    if not os.path.exists(_CSV):
+        return []
+    with open(_CSV, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     if categories:
         cats = {c.lower() for c in categories}
-        rows = [r for r in rows if r["category"].lower() in cats]
+        rows = [r for r in rows if r.get("category", "").lower() in cats]
     return rows
 
 
 def company_names(categories: list[str] | None = None) -> list[str]:
-    return [r["company"] for r in load_companies(categories)]
+    return [r["company"] for r in load_companies(categories) if r.get("company")]
 
 
-TARGET_COMPANIES    = company_names()
-TARGET_ROLES        = [
-    "Backend Engineer",
-    "Software Development Engineer",
-    "Python Developer",
-    "Software Engineer",
-    "SDE",
-]
-TARGET_LOCATIONS    = ["Noida", "Gurgaon", "Delhi NCR", "Delhi"]
+TARGET_COMPANIES = company_names()
+TARGET_ROLES = (
+    _profile.get("search_strategy", {}).get("target_roles")
+    or [
+        "Software Engineer",
+        "Backend Engineer",
+        "Python Developer",
+        "Full Stack Developer",
+    ]
+)
+TARGET_LOCATIONS = (
+    _cfg.get("search", {}).get("target_locations")
+    or _profile.get("target_locations")
+    or ["Delhi-NCR", "Gurgaon", "Noida", "Bangalore"]
+)
 FOLLOWUP_AFTER_DAYS = 3
 PRIORITY_CATEGORIES = ["Startup", "Product", "Product Engineering", "Fintech"]

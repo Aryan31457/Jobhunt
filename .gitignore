@@ -1,2 +1,45 @@
-/hunter/venv
-hunter/__pycache__
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+hunter/venv/
+
+# Secrets & Sessions
+.env
+hunter/.env
+credentials.json
+hunter/credentials.json
+token.json
+hunter/token.json
+.sessions/
+hunter/.sessions/
+*.session
+
+# Personal user files & generated outputs
+user_profile.json
+hunter/user_profile.json
+pipeline_config.json
+hunter/pipeline_config.json
+job_tracker.csv
+hunter/job_tracker.csv
+company_contacts.csv
+hunter/company_contacts.csv
+company_contacts.json
+hunter/company_contacts.json
+multi_platform_search.json
+hunter/multi_platform_search.json
+applications/
+hunter/applications/
+hunter/data/*.db
+hunter/data/leads.csv
+resource/*.pdf
+resource/*.docx
+resource/*.doc
+resource/*.txt
+hunter/resource/*.pdf
+hunter/resource/*.docx
+hunter/resource/*.doc
+hunter/resource/*.txt
+*.log
+*.png

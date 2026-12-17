@@ -1,0 +1,83 @@
+{
+  "candidate": {
+    "report_owner_name": "Your Full Name",
+    "report_recipient": "your_email@gmail.com",
+    "gmail_sender": "your_email@gmail.com",
+    "secondary_gmail": ""
+  },
+  "pipeline": {
+    "default_track": "swe",
+    "apply_mode": "review",
+    "auto_apply_platforms": ["naukri", "linkedin"],
+    "queue_only_platforms": ["indeed", "instahyre", "cutshort", "foundit", "wellfound"],
+    "max_apply_per_execution": {
+      "naukri": 30,
+      "linkedin": 20,
+      "indeed": 5,
+      "instahyre": 20
+    },
+    "send_email_report": true,
+    "wait_for_internet_seconds": 60,
+    "delay_between_applications_seconds": 5,
+    "chrome_profile": "Default"
+  },
+  "search": {
+    "max_job_age_days": 3,
+    "exclude_remote": false,
+    "work_models": ["On-site", "Hybrid", "Remote"],
+    "target_locations": ["Delhi-NCR", "Gurgaon", "Noida", "Bangalore"],
+    "min_experience_years": 0,
+    "max_experience_years": 3,
+    "minimum_fitness_score": 50,
+    "exclude_senior_titles": true,
+    "conflicting_skills": ["php", "wordpress", "laravel", "c#", ".net", "ruby", "rails", "flutter", "swift"],
+    "custom_queries": {
+      "naukri": [],
+      "linkedin": [],
+      "indeed": []
+    },
+    "distribution": {
+      "naukri": 8,
+      "linkedin": 8,
+      "indeed": 8,
+      "instahyre": 5,
+      "cutshort": 5,
+      "foundit": 5,
+      "wellfound": 5
+    }
+  },
+  "gmail_scanner": {
+    "scan_from_tracker": true,
+    "extra_watch_keywords": ["Instahyre", "Naukri", "LinkedIn", "Interview", "Shortlisted"],
+    "max_companies_to_scan": 25
+  },
+  "contact_extraction": {
+    "enabled": true,
+    "max_companies_per_run": 10,
+    "max_hr_per_company": 5,
+    "max_employees_per_company": 5,
+    "crawl_company_website": true,
+    "extract_linkedin_people": true,
+    "extract_linkedin_contact_info": true,
+    "verify_email_smtp": false
+  },
+  "email_outreach": {
+    "enabled": false,
+    "dry_run": true,
+    "max_emails_per_run": 10,
+    "delay_between_emails_seconds": 3,
+    "attach_resume": true,
+    "default_template": "hr"
+  },
+  "linkedin_outreach": {
+    "enabled": false,
+    "mode": "review",
+    "target_categories": ["HR", "Hiring Manager", "Employee"],
+    "max_connect_per_run": 10,
+    "max_messages_per_run": 10,
+    "delay_between_actions_seconds": 8,
+    "send_note_with_connect": true,
+    "max_note_chars": 280,
+    "headless": true
+  }
+}

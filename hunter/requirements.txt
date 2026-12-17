@@ -1,18 +1,14 @@
-# Core
+playwright>=1.40.0
+python-dotenv>=1.0.0
 requests>=2.31.0
-streamlit>=1.32.0
-beautifulsoup4>=4.12.0
-pandas>=2.0.0
+google-api-python-client>=2.100.0
+google-auth-httplib2>=0.1.0
+google-auth-oauthlib>=1.5.0
+pypdf>=4.0.0
+python-docx>=1.1.0
+
+# Optional UI / TUI / extra scrapers
 rich>=13.0.0
-lxml>=4.9.0
-
-# Job scraping
+streamlit>=1.32.0
+pandas>=2.0.0
 python-jobspy>=1.1.80
-
-# Auto-apply (Selenium)
-selenium>=4.18.0
-undetected-chromedriver>=3.5.0
-webdriver-manager>=4.0.0
-
-# bin/obscura — headless browser (Rust binary, pre-built)
-# macOS ARM64: curl -L https://github.com/h4ckf0r0day/obscura/releases/latest/download/obscura-aarch64-macos.tar.gz | tar xz -C bin/

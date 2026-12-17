@@ -1,0 +1,39 @@
+{
+  "name": "Your Full Name",
+  "email": "your_email@gmail.com",
+  "secondary_emails": [],
+  "phone": "+91-9876543210",
+  "linkedin_url": "",
+  "github_url": "",
+  "resume_path": "",
+  "current_city": "Delhi-NCR",
+  "target_locations": ["Delhi-NCR", "Gurgaon", "Noida", "Bangalore"],
+  "current_role": "Software Engineer",
+  "current_company": "",
+  "college": "",
+  "cgpa": "",
+  "dsa_summary": "",
+  "experience_summary": "",
+  "achievements": "",
+  "total_experience_years": 1.0,
+  "current_ctc_lpa": 4.0,
+  "expected_ctc_lpa": 6.0,
+  "notice_period_days": 30,
+  "search_strategy": {
+    "track": "swe",
+    "max_job_age_days": 3,
+    "exclude_remote": false,
+    "distribution": {
+      "naukri": 8,
+      "linkedin": 8,
+      "indeed": 8,
+      "instahyre": 5,
+      "cutshort": 5,
+      "foundit": 5,
+      "wellfound": 5
+    },
+    "target_roles": ["Software Engineer", "Backend Developer", "Python Developer", "Full Stack Developer"],
+    "keywords": ["Python", "FastAPI", "Django", "SQL", "Docker", "REST API"]
+  },
+  "skills": ["Python", "SQL", "FastAPI", "Django", "Docker", "Git"]
+}
