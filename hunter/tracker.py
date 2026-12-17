@@ -404,6 +404,20 @@ def update_job_tailored_resume(job_identifier: str, resume_path: str):
     _sync_jobs_to_csv()
 
 
+def update_job_description(job_identifier: str, description: str):
+    """Store full job description text for a scraped job."""
+    init_db()
+    norm = str(job_identifier or "").strip().rstrip("/")
+    clean_desc = (description or "").strip()
+    if not clean_desc:
+        return
+    with _conn() as con:
+        con.execute(
+            "UPDATE jobs SET description = ? WHERE rtrim(url, '/') = ? OR job_id = ? OR CAST(id AS TEXT) = ?",
+            (clean_desc, norm, norm, norm),
+        )
+
+
 def delete_old_jobs(older_than_days: int = 7, include_all_tables: bool = False) -> dict:
     """Remove jobs (and optionally stale contacts/activities/leads) older than N days."""
     init_db()

@@ -34,7 +34,7 @@ from config_loader import (
     load_profile,
 )
 from rate_limiter import SafeRateLimiter, pick_user_agent
-from tracker import _sync_jobs_to_csv, get_jobs, save_job
+from tracker import _sync_jobs_to_csv, get_jobs, save_job, update_job_description
 
 REMOTE_TERMS = ("remote", "work from home", "wfh")
 
@@ -435,6 +435,11 @@ def search_linkedin(p, target_count: int, track: str, profile: dict, search_cfg:
                                         return {easy: !!ea, jd: jd ? (jd.innerText || "").slice(0, 2500) : ""};
                                     }""")
                                     jd_text = pane.get("jd", "")
+                                    if not jd_text:
+                                        jd_text = page.evaluate("""() => {
+                                            const el = document.querySelector("#job-details, .jobs-description__content, .jobs-box__html-content, [data-testid='expandable-text-box'], .description__text, [class*='job-details']");
+                                            return el ? (el.innerText || "").slice(0, 3500) : "";
+                                        }""") or ""
                                     if pane.get("easy"):
                                         apply_type = "Easy Apply"
                                 except Exception:
@@ -815,6 +820,108 @@ def search_cutshort_or_wellfound(platform_name: str, p, target_count: int, track
     browser.close()
     print(f"[+] {platform_name}: {len(results)} qualifying jobs")
     return results
+
+
+def _extract_jd_from_page(page, url: str, source: str) -> str:
+    """Extract clean full job description text from a job detail page."""
+    src_l = (source or "").lower()
+    if "linkedin" in src_l or "linkedin.com" in url.lower():
+        try:
+            see_more = page.locator("button[aria-label*='more'], button.jobs-description__footer-button, button:has-text('Show more')").first
+            if see_more.count() > 0 and see_more.is_visible():
+                see_more.click(timeout=2000)
+                page.wait_for_timeout(400)
+        except Exception:
+            pass
+    selectors = [
+        "#job-details",
+        ".jobs-description__content",
+        ".jobs-box__html-content",
+        "[data-testid='expandable-text-box']",
+        ".description__text",
+        "[class*='styles_JDC__dang-inner-html']",
+        "section.styles_job-desc-container__txpYf",
+        ".job-desc",
+        "#jobDescriptionText",
+        ".jobsearch-jobDescriptionText",
+        "#job-description",
+        ".job-description",
+        "[data-test='JobDescription']",
+        "main",
+    ]
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if loc.count() > 0:
+                txt = (loc.inner_text() or "").strip()
+                if len(txt) >= 180:
+                    return re.sub(r"\n{3,}", "\n\n", txt)[:4000]
+        except Exception:
+            continue
+    return ""
+
+
+def enrich_job_descriptions(jobs_list: list[dict] | None = None, limit: int = 30, min_chars: int = 350) -> int:
+    """Fetch full job description text for scraped jobs missing detailed JDs, safely within rate limits."""
+    from playwright.sync_api import sync_playwright
+
+    cfg = load_pipeline_config()
+    limiter = SafeRateLimiter(cfg.get("safety", {}))
+    all_jobs = jobs_list if jobs_list is not None else get_jobs(unapplied_only=False)
+    targets = [
+        j for j in all_jobs
+        if (j.get("url") or "").startswith("http") and len((j.get("description") or "").strip()) < min_chars
+    ][:limit]
+    if not targets:
+        return 0
+
+    by_plat: dict[str, list[dict]] = {}
+    for j in targets:
+        u_l = (j.get("url") or "").lower()
+        plat = (
+            "linkedin" if "linkedin.com" in u_l else
+            "naukri" if "naukri.com" in u_l else
+            "instahyre" if "instahyre.com" in u_l else
+            "indeed" if "indeed." in u_l else
+            "foundit" if "foundit." in u_l else
+            "wellfound" if "wellfound.com" in u_l else "other"
+        )
+        by_plat.setdefault(plat, []).append(j)
+
+    updated = 0
+    with sync_playwright() as p:
+        for plat, items in by_plat.items():
+            sess_file = f"{plat}_state.json" if plat in ("linkedin", "naukri", "instahyre", "indeed") else None
+            browser, ctx = _launch_chrome_context(p, sess_file, headless=True)
+            page = ctx.new_page()
+            try:
+                for j in items:
+                    if not limiter.before_request(f"jd_{plat}", scale=0.6):
+                        break
+                    url = j["url"].strip()
+                    if "linkedin.com" in url:
+                        m = re.search(r"currentJobId=(\d{9,})", url)
+                        if m:
+                            url = f"https://www.linkedin.com/jobs/view/{m.group(1)}/"
+                    try:
+                        page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                        page.wait_for_timeout(1200)
+                        if not limiter.check_page(f"jd_{plat}", page):
+                            break
+                        desc = _extract_jd_from_page(page, url, j.get("source", ""))
+                        if desc and len(desc) > len((j.get("description") or "").strip()):
+                            update_job_description(j["url"], desc)
+                            j["description"] = desc
+                            updated += 1
+                    except Exception:
+                        continue
+            finally:
+                browser.close()
+
+    if updated:
+        _sync_jobs_to_csv()
+    print(f"[jobs] Enriched full JD text for {updated}/{len(targets)} job(s)")
+    return updated
 
 
 def run_multi_search(

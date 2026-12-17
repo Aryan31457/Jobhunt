@@ -247,7 +247,7 @@ DEFAULT_PIPELINE_CONFIG = {
         "max_messages_per_run": 10,
         "delay_between_actions_seconds": 8,
         "send_note_with_connect": True,
-        "max_note_chars": 280,
+        "max_note_chars": 195,
         "headless": True,
         "templates": {
             "hr_connect_note": (

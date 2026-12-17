@@ -41,16 +41,18 @@ SECTION_ALIASES = {
 
 EXTRA_JD_TERMS = [
     "Microservices", "Distributed Systems", "Event-Driven", "RabbitMQ", "Kafka",
-    "ETL", "SQL", "NoSQL", "REST APIs", "GraphQL", "LLM", "RAG", "Prompt Engineering",
-    "Vector Databases", "System Design", "DSA", "OOPS", "DBMS", "RBAC", "JWT",
-    "Keycloak", "MinIO", "PySpark", "Apache Spark", "Oracle", "Grafana", "Loki",
-    "NestJS", "Nest JS", "Power BI", "Data Analysis", "SQLAlchemy", "Asyncio",
-    "Unit Testing", "WebSockets", "Terraform", "ElasticSearch", "Go",
+    "ETL", "SQL", "NoSQL", "REST APIs", "GraphQL", "gRPC", "LLM", "RAG", "Prompt Engineering",
+    "Vector Databases", "System Design", "DSA", "OOPS", "DBMS", "RBAC", "JWT", "OAuth",
+    "Keycloak", "MinIO", "PySpark", "Apache Spark", "Airflow", "dbt", "Snowflake", "BigQuery",
+    "Oracle", "Elasticsearch", "DynamoDB", "Grafana", "Loki", "Prometheus",
+    "NestJS", "Nest JS", "Power BI", "Tableau", "Data Analysis", "SQLAlchemy", "Asyncio",
+    "Unit Testing", "Jest", "WebSockets", "Terraform", "Agile", "Scrum", "Go",
+    "LangGraph", "OpenAI", "HuggingFace", "Fine-tuning", "CI/CD", "GitHub Actions",
 ]
 
-_LANG_TERMS = {"python", "c", "c++", "c/c++", "c#", "sql", "javascript", "typescript", "java", "nosql", "html", "css", "go", "golang", "rust", "php", "ruby", "kotlin", "swift"}
-_AI_TERMS = {"llm", "llms", "llm apis", "rag", "retrieval-augmented generation (rag)", "vector databases", "prompt engineering", "langchain", "machine learning", "deep learning", "nlp", "pytorch", "tensorflow", "scikit-learn", "pandas", "numpy", "power bi", "data analysis"}
-_CLOUD_TERMS = {"aws", "azure", "gcp", "docker", "kubernetes", "ci/cd", "ci/cd pipelines", "git", "git/github", "github actions", "jenkins", "linux", "grafana", "loki", "terraform", "selenium", "playwright", "cypress", "pytest", "postman", "jmeter", "appium", "rest assured", "testng", "junit"}
+_LANG_TERMS = {"python", "c", "c++", "c/c++", "c#", "sql", "javascript", "typescript", "java", "nosql", "html", "css", "go", "golang", "rust", "php", "ruby", "kotlin", "swift", "dsa", "oops"}
+_AI_TERMS = {"llm", "llms", "llm apis", "rag", "retrieval-augmented generation (rag)", "vector databases", "prompt engineering", "langchain", "langgraph", "openai", "huggingface", "fine-tuning", "machine learning", "deep learning", "nlp", "pytorch", "tensorflow", "scikit-learn", "pandas", "numpy", "power bi", "tableau", "data analysis"}
+_CLOUD_TERMS = {"aws", "azure", "gcp", "docker", "kubernetes", "ci/cd", "ci/cd pipelines", "git", "git/github", "github actions", "jenkins", "linux", "grafana", "loki", "prometheus", "terraform", "selenium", "playwright", "cypress", "pytest", "jest", "unit testing", "postman", "jmeter", "appium", "rest assured", "testng", "junit"}
 
 SKILL_CATEGORIES = [
     ("Languages & Core", ["Python", "C/C++", "C++", "C", "SQL", "JavaScript", "TypeScript", "Java", "NoSQL"]),
@@ -724,6 +726,7 @@ def customize_resume_for_job(
         "job_id": job.get("job_id") or job.get("id"),
         "company": data["target_company"],
         "title": data["target_role"],
+        "jd_chars": len((job.get("description") or "").strip()),
         "ats_match_score": data["analysis"]["ats_match_score"],
         "initial_ats_match_score": data["analysis"].get("initial_ats_match_score", data["analysis"]["ats_match_score"]),
         "role_focus": data["analysis"]["role_focus"],
@@ -743,8 +746,8 @@ def customize_resume_for_job(
     return meta
 
 
-def customize_resumes_for_jobs(limit: int | None = None, force: bool = False, unapplied_only: bool = True) -> list[dict]:
-    """Batch-customize resumes for scraped jobs using one shared browser instance for speed."""
+def customize_resumes_for_jobs(limit: int | None = None, force: bool = False, unapplied_only: bool = True, enrich_jd: bool = True) -> list[dict]:
+    """Batch-customize resumes for scraped jobs, enriching short JDs first so keyword tailoring is thorough."""
     cfg = load_pipeline_config().get("resume_customization", {})
     if not cfg.get("enabled", True):
         return []
@@ -776,6 +779,13 @@ def customize_resumes_for_jobs(limit: int | None = None, force: bool = False, un
 
     if not pending_jobs:
         return []
+
+    if enrich_jd and any(len((j.get("description") or "").strip()) < 350 for j in pending_jobs):
+        try:
+            from jobs import enrich_job_descriptions
+            enrich_job_descriptions(pending_jobs, limit=len(pending_jobs), min_chars=350)
+        except Exception as e:
+            print(f"[resume-customizer] JD enrichment skipped: {e}")
 
     results = []
     browser = None

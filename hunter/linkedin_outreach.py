@@ -127,74 +127,191 @@ def _send_linkedin_message(page, contact: dict, message_text: str, mode: str) ->
     return "Message Sent"
 
 
+def _visible_invite_root(page):
+    """Return the visible LinkedIn invitation modal (skipping hidden video-js dialogs) or page if on /preload/custom-invite/."""
+    if "/custom-invite/" in (page.url or "").lower():
+        return page
+    for sel in (
+        "[role='dialog']:has(button:has-text('Add a note'))",
+        "[role='dialog']:has(button:has-text('Send without a note'))",
+        "[role='dialog']:has(button:has-text('Send'))",
+        "[role='dialog']:has(textarea)",
+        ".artdeco-modal:has(button:has-text('Add a note'))",
+        ".artdeco-modal:has(button:has-text('Send'))",
+    ):
+        loc = page.locator(sel).first
+        try:
+            if loc.count() > 0 and loc.is_visible():
+                return loc
+        except Exception:
+            continue
+    return None
+
+
+def _is_top_card_pending(top_card) -> bool:
+    try:
+        pend = top_card.locator("button:text-is('Pending'), a:text-is('Pending'), [aria-label^='Pending']").first
+        return pend.count() > 0 and pend.is_visible()
+    except Exception:
+        return False
+
+
 def _send_linkedin_connection(page, contact: dict, note_text: str, send_note: bool, mode: str) -> str:
     OUTREACH_DIR.mkdir(parents=True, exist_ok=True)
+    profile_url = (contact.get("linkedin_url") or page.url or "").strip()
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(500)
+
     main_section = page.locator("main").first
-    pending_btn = main_section.locator("button:has-text('Pending'), button[aria-label*='Pending']").first
-    if pending_btn.count() > 0 and pending_btn.is_visible():
+    top_card = main_section.locator("section").first
+    if top_card.count() == 0:
+        top_card = main_section
+
+    if _is_top_card_pending(top_card):
         return "Already Pending"
 
-    clicked = _click_first_visible([
-        main_section.locator("button[aria-label*='Invite'][aria-label*='connect']"),
-        main_section.locator("section.artdeco-card button:has-text('Connect')"),
-        main_section.locator("button:has-text('Connect')"),
+    first_name = (contact.get("name") or "").strip().split()[0] if (contact.get("name") or "").strip() else ""
+    connect_locators = []
+    if first_name and len(first_name) >= 2:
+        connect_locators.extend([
+            top_card.locator(f"button[aria-label^='Invite {first_name}'][aria-label*='to connect']"),
+            top_card.locator(f"a[aria-label^='Invite {first_name}'][aria-label*='to connect']"),
+        ])
+    connect_locators.extend([
+        top_card.locator("button[aria-label^='Invite '][aria-label*='to connect']"),
+        top_card.locator("a[aria-label^='Invite '][aria-label*='to connect']"),
+        top_card.locator("a[href*='/preload/custom-invite/']"),
+        top_card.locator("button:text-is('Connect')"),
+        top_card.locator("a:text-is('Connect')"),
     ])
+
+    invite_href = ""
+    clicked = False
+    for loc in connect_locators:
+        try:
+            el = loc.first
+            if el.count() > 0 and el.is_visible():
+                invite_href = (el.get_attribute("href") or "").strip()
+                if invite_href and "/custom-invite/" in invite_href:
+                    target_invite = ("https://www.linkedin.com" + invite_href) if invite_href.startswith("/") else invite_href
+                    page.goto(target_invite, wait_until="domcontentloaded", timeout=25000)
+                    time.sleep(1.5)
+                else:
+                    el.click()
+                clicked = True
+                break
+        except Exception:
+            continue
+
     if not clicked:
-        more_btn = main_section.locator("button[aria-label='More actions'], button:has-text('More')").first
+        more_btn = top_card.locator("button[aria-label='More'], button[aria-label='More actions'], button:text-is('More')").first
         if more_btn.count() > 0 and more_btn.is_visible():
             more_btn.click()
-            time.sleep(1)
-            clicked = _click_first_visible([
-                page.locator("div.artdeco-dropdown__content div[role='button']:has-text('Connect')"),
-                page.locator("div.artdeco-dropdown__content li:has-text('Connect')"),
-                page.locator("div[role='menu'] span:has-text('Connect')"),
-            ])
+            time.sleep(1.0)
+            dd_selectors = [
+                "[role='menu']:visible a[href*='/custom-invite/']",
+                "[role='menu']:visible [aria-label^='Invite '][aria-label*='to connect']",
+                "[role='menu']:visible [role='menuitem']:has-text('Connect')",
+                "[role='menu']:visible a:text-is('Connect')",
+                "[role='menu']:visible button:text-is('Connect')",
+                "div.artdeco-dropdown__content:visible [role='button']:has-text('Connect')",
+                "div.artdeco-dropdown__content:visible li:has-text('Connect')",
+            ]
+            if first_name and len(first_name) >= 2:
+                dd_selectors.insert(0, f"[role='menu']:visible [aria-label^='Invite {first_name}'][aria-label*='to connect']")
+            for sel in dd_selectors:
+                try:
+                    el = page.locator(sel).first
+                    if el.count() > 0 and el.is_visible():
+                        invite_href = (el.get_attribute("href") or "").strip()
+                        if invite_href and "/custom-invite/" in invite_href:
+                            target_invite = ("https://www.linkedin.com" + invite_href) if invite_href.startswith("/") else invite_href
+                            page.goto(target_invite, wait_until="domcontentloaded", timeout=25000)
+                            time.sleep(1.5)
+                        else:
+                            el.click()
+                        clicked = True
+                        break
+                except Exception:
+                    continue
+
     if not clicked:
         return "Failed"
 
     time.sleep(1.5)
-    modal = page.locator("div[role='dialog'], .artdeco-modal").first
+    invite_root = _visible_invite_root(page)
+    if invite_root is None and invite_href and "/custom-invite/" in invite_href:
+        target_invite = ("https://www.linkedin.com" + invite_href) if invite_href.startswith("/") else invite_href
+        page.goto(target_invite, wait_until="domcontentloaded", timeout=25000)
+        time.sleep(1.5)
+        invite_root = _visible_invite_root(page)
+
     base = f"{_safe_filename(contact.get('company'))}_{_safe_filename(contact.get('name'))}"
 
-    if modal.count() > 0 and modal.is_visible():
+    if invite_root is not None:
         if send_note and note_text:
-            add_note = modal.locator("button:has-text('Add a note'), button[aria-label*='Add a note']").first
+            capped_note = truncate_note(note_text, max_chars=195)
+            add_note = invite_root.locator("button:has-text('Add a note'), button[aria-label*='Add a note']").first
             if add_note.count() > 0 and add_note.is_visible():
                 add_note.click()
-                time.sleep(1)
-            ta = modal.locator("textarea[name='message'], textarea#custom-message, textarea").first
-            if ta.count() > 0 and ta.is_visible():
-                ta.fill(note_text)
-                time.sleep(0.8)
+                time.sleep(1.0)
+                body_now = (page.locator("body").inner_text() if page.locator("body").count() > 0 else "").lower()
+                ta = invite_root.locator("textarea[name='message'], textarea#custom-message, textarea:visible").first
+                if "0 personalized invitations remaining" in body_now or ta.count() == 0 or not ta.is_visible():
+                    cancel_btn = invite_root.locator("button[aria-label='Cancel adding a note'], button:has-text('Cancel')").first
+                    if cancel_btn.count() > 0 and cancel_btn.is_visible():
+                        cancel_btn.click()
+                        time.sleep(0.8)
+                else:
+                    ta.fill(capped_note)
+                    time.sleep(0.8)
+                    send_with_note = invite_root.locator("button[aria-label*='Send invitation'], button:has-text('Send'):not(:has-text('without'))").first
+                    if send_with_note.count() > 0 and send_with_note.is_disabled():
+                        cancel_btn = invite_root.locator("button[aria-label='Cancel adding a note'], button:has-text('Cancel')").first
+                        if cancel_btn.count() > 0 and cancel_btn.is_visible():
+                            cancel_btn.click()
+                            time.sleep(0.8)
 
         if mode == "review":
             page.screenshot(path=str(OUTREACH_DIR / f"{base}_connect_review.png"))
-            dismiss = modal.locator("button[aria-label='Dismiss'], button:has-text('Cancel')").first
+            dismiss = invite_root.locator("button[aria-label='Dismiss'], button:has-text('Cancel')").first
             if dismiss.count() > 0 and dismiss.is_visible():
                 dismiss.click()
             return "Connection Previewed"
 
         sent = _click_first_visible([
-            modal.locator("button:has-text('Send'):not(:has-text('without'))"),
-            modal.locator("button[aria-label*='Send invitation']"),
-            modal.locator("button:has-text('Send without a note')"),
-            modal.locator("button:has-text('Send now')"),
+            invite_root.locator("button[aria-label*='Send invitation']:not([disabled])"),
+            invite_root.locator("button:has-text('Send'):not(:has-text('without')):not([disabled])"),
+            invite_root.locator("button:has-text('Send without a note'):not([disabled])"),
+            invite_root.locator("button:has-text('Send now'):not([disabled])"),
         ])
         if not sent:
             return "Failed"
         time.sleep(2.5)
-        if modal.count() > 0 and modal.is_visible():
-            email_inp = modal.locator("input[name='email'], input[type='email']").first
-            if email_inp.count() > 0 and email_inp.is_visible():
-                dismiss = modal.locator("button[aria-label='Dismiss'], button:has-text('Cancel')").first
-                if dismiss.count() > 0 and dismiss.is_visible():
-                    dismiss.click()
-                return "Failed"
+        email_inp = page.locator("input[name='email']:visible, input[type='email']:visible").first
+        if email_inp.count() > 0 and email_inp.is_visible():
+            return "Failed"
+        # Verify on target profile that Pending now appears
+        if profile_url and "/in/" in profile_url:
+            page.goto(profile_url, wait_until="domcontentloaded", timeout=25000)
+            page.wait_for_timeout(1500)
+        page.evaluate("window.scrollTo(0, 0)")
+        page.wait_for_timeout(500)
+        top_after = page.locator("main section").first
+        if _is_top_card_pending(top_after):
+            page.screenshot(path=str(OUTREACH_DIR / f"{base}_connect_sent.png"))
+            return "Connection Sent"
+        page.screenshot(path=str(OUTREACH_DIR / f"{base}_connect_review.png"))
+        return "Failed"
+
+    # Direct connect without modal: verify top_card actually transitioned to Pending
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(800)
+    if mode != "review" and _is_top_card_pending(top_card):
         page.screenshot(path=str(OUTREACH_DIR / f"{base}_connect_sent.png"))
         return "Connection Sent"
-
     page.screenshot(path=str(OUTREACH_DIR / f"{base}_connect_review.png"))
-    return "Connection Previewed" if mode == "review" else "Connection Sent"
+    return "Connection Previewed" if mode == "review" else "Failed"
 
 
 def run_outreach(
@@ -217,7 +334,7 @@ def run_outreach(
     max_messages = limit if limit is not None else int(outreach_cfg.get("max_messages_per_run", 10))
     delay_sec = int(outreach_cfg.get("delay_between_actions_seconds", 8))
     send_note = bool(outreach_cfg.get("send_note_with_connect", True))
-    max_note_chars = int(outreach_cfg.get("max_note_chars", 280))
+    max_note_chars = min(int(outreach_cfg.get("max_note_chars", 195)), 195)
     allowed_cats = {c.lower() for c in outreach_cfg.get("target_categories", ["HR", "Hiring Manager", "Employee"])}
 
     sf = SESSIONS_DIR / "linkedin_state.json"
