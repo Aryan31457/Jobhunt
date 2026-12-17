@@ -138,15 +138,20 @@ class TestHunterMasterSuite(unittest.TestCase):
             td = Path(tmp)
             data = resume_customizer.build_tailored_resume_data(job, profile=profile, base_resume_text=base_text)
             self.assertIn("Kubernetes", data["analysis"]["missing_keywords"])
+            self.assertIn("Kubernetes", data["added_keywords"])
+            self.assertIn("Kubernetes", data["summary"])
+            self.assertNotIn("Docker, AWS, Kafka/RabbitMQ, Docker/Kubernetes", data["summary"])
             tex = resume_customizer.render_latex_source(data)
             self.assertIn(r"\documentclass[a4paper,11pt]{article}", tex)
             self.assertIn("FinTechX", tex)
+            self.assertIn("Kubernetes", tex)
             pdf_p = resume_customizer.write_ats_pdf(td / "Aryan_FinTechX_Python_Backend_Engineer_resume.pdf", data)
             self.assertTrue(pdf_p.exists())
             self.assertTrue(pdf_p.read_bytes().startswith(b"%PDF-1.4"))
             extracted = setup_resume.extract_resume_text(pdf_p)
             self.assertIn("Aryan Singh", extracted)
             self.assertIn("FinTechX", extracted)
+            self.assertIn("Kubernetes", extracted)
 
     def test_contacts_html_phone_email_and_outreach_templates(self):
         html = """

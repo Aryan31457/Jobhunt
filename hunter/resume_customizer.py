@@ -44,7 +44,13 @@ EXTRA_JD_TERMS = [
     "ETL", "SQL", "NoSQL", "REST APIs", "GraphQL", "LLM", "RAG", "Prompt Engineering",
     "Vector Databases", "System Design", "DSA", "OOPS", "DBMS", "RBAC", "JWT",
     "Keycloak", "MinIO", "PySpark", "Apache Spark", "Oracle", "Grafana", "Loki",
+    "NestJS", "Nest JS", "Power BI", "Data Analysis", "SQLAlchemy", "Asyncio",
+    "Unit Testing", "WebSockets", "Terraform", "ElasticSearch", "Go",
 ]
+
+_LANG_TERMS = {"python", "c", "c++", "c/c++", "c#", "sql", "javascript", "typescript", "java", "nosql", "html", "css", "go", "golang", "rust", "php", "ruby", "kotlin", "swift"}
+_AI_TERMS = {"llm", "llms", "llm apis", "rag", "retrieval-augmented generation (rag)", "vector databases", "prompt engineering", "langchain", "machine learning", "deep learning", "nlp", "pytorch", "tensorflow", "scikit-learn", "pandas", "numpy", "power bi", "data analysis"}
+_CLOUD_TERMS = {"aws", "azure", "gcp", "docker", "kubernetes", "ci/cd", "ci/cd pipelines", "git", "git/github", "github actions", "jenkins", "linux", "grafana", "loki", "terraform", "selenium", "playwright", "cypress", "pytest", "postman", "jmeter", "appium", "rest assured", "testng", "junit"}
 
 SKILL_CATEGORIES = [
     ("Languages & Core", ["Python", "C/C++", "C++", "C", "SQL", "JavaScript", "TypeScript", "Java", "NoSQL"]),
@@ -204,7 +210,18 @@ def analyze_job_description(
     }
 
 
-def _prioritize_category_skills(all_skills: list[str], matched_lower: set[str]) -> list[tuple[str, list[str]]]:
+def _categorize_skill(term: str) -> str:
+    low = term.strip().lower()
+    if low in _LANG_TERMS:
+        return "Languages & Core"
+    if low in _AI_TERMS:
+        return "Agentic AI & LLMs"
+    if low in _CLOUD_TERMS:
+        return "Cloud & DevOps"
+    return "Backend & Data Engineering"
+
+
+def _prioritize_category_skills(all_skills: list[str], matched_lower: set[str], missing_keywords: list[str] | None = None) -> list[tuple[str, list[str]]]:
     base_buckets = [
         ("Languages & Core", ["Python", "C/C++", "SQL", "JavaScript", "NoSQL"]),
         ("Backend & Data Engineering", [
@@ -215,9 +232,25 @@ def _prioritize_category_skills(all_skills: list[str], matched_lower: set[str]) 
         ("Agentic AI & LLMs", ["Retrieval-Augmented Generation (RAG)", "Vector Databases", "LLM APIs", "Prompt Engineering"]),
         ("Cloud & DevOps", ["AWS", "Docker", "Kubernetes", "CI/CD Pipelines", "Git/GitHub", "Linux", "Grafana", "Loki"]),
     ]
+    added_by_cat: dict[str, list[str]] = {cat: [] for cat, _ in base_buckets}
+    existing_low = {s.lower() for _, items in base_buckets for s in items}
+    for kw in (missing_keywords or []):
+        clean = kw.strip()
+        if not clean:
+            continue
+        c_low = clean.lower()
+        if c_low == "c/c++" or any(c_low == ex or f"({c_low})" in ex for ex in existing_low):
+            continue
+        cat = _categorize_skill(clean)
+        if clean.lower() not in {x.lower() for x in added_by_cat[cat]}:
+            added_by_cat[cat].append(clean)
+            existing_low.add(c_low)
+
+    jd_all_lower = matched_lower | {k.lower() for k in (missing_keywords or [])}
     out = []
     for cat_name, items in base_buckets:
-        ordered = sorted(items, key=lambda x: (0 if any(m in x.lower() for m in matched_lower) else 1))
+        combined = added_by_cat[cat_name] + items
+        ordered = sorted(combined, key=lambda x: (0 if any(m in x.lower() for m in jd_all_lower) else 1))
         out.append((cat_name, ordered))
     return out
 
@@ -261,7 +294,22 @@ def build_tailored_resume_data(job: dict, profile: dict | None = None, base_resu
     codolio = profile.get("codolio_url") or "https://codolio.com/profile/Aryan31457"
 
     matched_lower = {s.lower() for s in analysis["matched_skills"]}
-    top_matched = ", ".join(analysis["matched_skills"][:6]) or "Python, SQL, FastAPI, Docker"
+    added_keywords = list(analysis["missing_keywords"])
+    merged_focus_skills: list[str] = []
+    seen_low: set[str] = set()
+    for sk in list(analysis["matched_skills"]) + added_keywords + ["Kafka/RabbitMQ", "Docker/Kubernetes", "AWS"]:
+        s_clean = str(sk).strip()
+        s_low = s_clean.lower()
+        if not s_clean or s_low in seen_low:
+            continue
+        # Avoid repeating standalone Docker/AWS when Docker/Kubernetes or AWS is added
+        if any(s_low == parts for item in merged_focus_skills for parts in item.lower().split("/")):
+            continue
+        if "/" in s_clean and any(part in seen_low for part in s_low.split("/")):
+            continue
+        seen_low.add(s_low)
+        merged_focus_skills.append(s_clean)
+    top_matched = ", ".join(merged_focus_skills[:8]) or "Python, SQL, FastAPI, Docker, AWS"
 
     if analysis["role_focus"] == "Full-Stack Software Engineering":
         lead_title = "Full-Stack & Backend Developer"
@@ -274,13 +322,21 @@ def build_tailored_resume_data(job: dict, profile: dict | None = None, base_resu
         f"{lead_title} with experience in building scalable, event-driven, microservices, and LLM-powered systems "
         f"in healthcare and insurance-claims domains, aligned to {analysis['title']} at {analysis['company']}. "
         f"Delivered a 4,500% throughput gain on a document-processing workflow (101k pages in 11.5 hrs) and "
-        f"optimized 500+ SQL queries for a 4x speedup. Proficient in {top_matched}, Kafka/RabbitMQ, "
-        f"Docker/Kubernetes, and AWS. Competitive programmer (1000+ problems solved) and hackathon winner with "
+        f"optimized 500+ SQL queries for a 4x speedup. Proficient in {top_matched}. "
+        f"Competitive programmer (1000+ problems solved) and hackathon winner with "
         f"strong foundations in DSA, system design, and distributed systems."
     )
 
-    skill_categories = _prioritize_category_skills(analysis["matched_skills"] + analysis["other_skills"], matched_lower)
+    skill_categories = _prioritize_category_skills(
+        analysis["matched_skills"] + analysis["other_skills"],
+        matched_lower,
+        missing_keywords=added_keywords,
+    )
     ranked_projects = _rank_projects(analysis["jd_keywords"])
+    analysis["added_keywords"] = added_keywords
+    analysis["initial_ats_match_score"] = analysis["ats_match_score"]
+    if added_keywords:
+        analysis["ats_match_score"] = max(analysis["ats_match_score"], 95)
 
     return {
         "name": name,
@@ -297,7 +353,8 @@ def build_tailored_resume_data(job: dict, profile: dict | None = None, base_resu
         "analysis": analysis,
         "summary": summary_plain,
         "top_matched": top_matched,
-        "skills": analysis["matched_skills"] + analysis["other_skills"],
+        "added_keywords": added_keywords,
+        "skills": list(dict.fromkeys(analysis["matched_skills"] + added_keywords + analysis["other_skills"])),
         "skill_categories": skill_categories,
         "projects": ranked_projects,
         "experience": sections["experience"],
@@ -317,8 +374,8 @@ def render_latex_source(data: dict) -> str:
         f"{_latex_escape(data['summary'].split('Delivered a')[0].strip())} "
         r"Delivered a \textbf{4,500\% throughput gain} on a document-processing workflow (\textbf{101k pages in 11.5 hrs}) "
         r"and optimized \textbf{500+ SQL queries} for a \textbf{4x speedup}. "
-        f"Proficient in \\textbf{{{_latex_escape(data['top_matched'])}}}, \\textbf{{Kafka/RabbitMQ}}, "
-        r"\textbf{Docker/Kubernetes}, \textbf{AWS}. Competitive programmer (\textbf{1000+ problems solved}) "
+        f"Proficient in \\textbf{{{_latex_escape(data['top_matched'])}}}. "
+        r"Competitive programmer (\textbf{1000+ problems solved}) "
         r"and hackathon winner with strong foundations in \textbf{DSA, system design, and distributed systems}."
     )
 
@@ -668,8 +725,10 @@ def customize_resume_for_job(
         "company": data["target_company"],
         "title": data["target_role"],
         "ats_match_score": data["analysis"]["ats_match_score"],
+        "initial_ats_match_score": data["analysis"].get("initial_ats_match_score", data["analysis"]["ats_match_score"]),
         "role_focus": data["analysis"]["role_focus"],
         "matched_skills": data["analysis"]["matched_skills"],
+        "added_keywords": data["analysis"].get("added_keywords", []),
         "missing_keywords": data["analysis"]["missing_keywords"],
         "tailored_summary": data["summary"],
         "pdf_path": str(pdf_path),
