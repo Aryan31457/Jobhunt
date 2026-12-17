@@ -1,200 +1,291 @@
 """
-Email outreach — generates and sends personalized emails via Gmail SMTP.
-Uses app password (not OAuth). Set GMAIL_ADDRESS + GMAIL_APP_PASSWORD in config.py.
-
-How to get an app password:
-  1. Google Account → Security → 2-Step Verification → App Passwords
-  2. Create one named "hunter"
-  3. Paste the 16-char password into config.py GMAIL_APP_PASSWORD
+outreach.py - Dynamic Template-Based Email Outreach via Gmail OAuth2 REST API or Gmail SMTP.
+Supports HR, Employee Referral, Hiring Manager, and Follow-up templates, automatically
+attaches the JD-tailored resume if generated, and persists full sent-mail history.
 """
+from email import encoders
+from email.mime.base import MIMEBase
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+import os
+import re
 import smtplib
 import time
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from email.mime.base import MIMEBase
-from email import encoders
-import os
 
 from config import (
-    YOUR_NAME, YOUR_ROLE, YOUR_LINKEDIN, YOUR_COLLEGE, YOUR_CGPA,
-    YOUR_INTERNSHIP, YOUR_HACKATHONS, YOUR_STACK,
-    GMAIL_ADDRESS, GMAIL_APP_PASSWORD, RESUME_PDF,
+    GMAIL_ADDRESS,
+    GMAIL_APP_PASSWORD,
+    RESUME_PDF,
+    YOUR_EMAIL,
+    YOUR_LINKEDIN,
+    YOUR_NAME,
+    YOUR_PHONE,
+    YOUR_ROLE,
+    YOUR_STACK,
 )
-from tracker import get_contacts, mark_email_sent, log
+from config_loader import load_pipeline_config, load_profile
+from tracker import get_contacts, get_jobs, log, mark_email_sent
+
+SKIP_EMAIL_LOCAL_PREFIXES = (
+    "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
+    "postmaster", "webmaster", "abuse", "bounce", "accessibility",
+    "applicantaccessibility", "privacy", "legal", "security", "dmca",
+    "unsubscribe", "billing", "investors", "press", "media", "support",
+    "wecare", "sales",
+)
 
 
-# ── Email templates ────────────────────────────────────────────────────────
+try:
+    from gmail_client import TOKEN_FILE, send_email_api
+except ImportError:
+    TOKEN_FILE = None
+    send_email_api = None
 
-def _referral_email(name: str, company: str) -> tuple[str, str]:
-    first = name.split()[0] if name and name != "Hiring Team" else "there"
-    subject = f"Referral Request — Backend Engineer at {company}"
-    body = f"""Hi {first},
 
-I came across your profile while researching {company}'s engineering team — your work looks really interesting.
+def _profile_fields() -> dict:
+    p = load_profile(exit_on_missing=False)
+    skills = ", ".join((p.get("skills") or [])[:6]) or YOUR_STACK
+    return {
+        "name": p.get("name") or YOUR_NAME,
+        "role": p.get("current_role") or YOUR_ROLE,
+        "email": p.get("email") or YOUR_EMAIL,
+        "phone": p.get("phone") or YOUR_PHONE,
+        "linkedin": p.get("linkedin_url") or YOUR_LINKEDIN,
+        "exp": p.get("total_experience_years", 1),
+        "skills": skills,
+    }
 
-I'm {YOUR_NAME}, a final-year B.Tech CS student at {YOUR_COLLEGE} (CGPA: {YOUR_CGPA}), currently interning at 314e Corporation on backend pipelines.
 
-Quick background:
-• Stack: {YOUR_STACK}
-• {YOUR_INTERNSHIP}
-• DSA: {YOUR_HACKATHONS}
+def _default_templates() -> dict[str, tuple[str, str]]:
+    return {
+        "hr": (
+            "Application for {job_role} at {company} — {candidate_name}",
+            "Hi {contact_first_name},\n\n"
+            "I'm {candidate_name}, a {candidate_role} with {experience_years} years of experience in {skills}.\n\n"
+            "I'm very interested in the {job_role} opening at {company} and have attached my tailored resume for your review. "
+            "{tailored_highlight}"
+            "I'd welcome the chance to discuss how my background aligns with your team's needs.\n\n"
+            "Best regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}\n{linkedin_url}",
+        ),
+        "referral": (
+            "Referral Request — {job_role} at {company}",
+            "Hi {contact_first_name},\n\n"
+            "I came across your profile while researching {company}'s engineering team and noticed the {job_role} opportunity.\n\n"
+            "I'm {candidate_name} ({candidate_role}) with {experience_years} years of experience working with {skills}. "
+            "{tailored_highlight}"
+            "If there's a fit and you'd be comfortable referring me or pointing me to the hiring team, I'd really appreciate it — I've attached my resume for reference.\n\n"
+            "Best regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}\n{linkedin_url}",
+        ),
+        "hiring_manager": (
+            "Engineering Fit for {job_role} at {company} — {candidate_name}",
+            "Hi {contact_first_name},\n\n"
+            "I saw the {job_role} opening at {company} and wanted to reach out directly. "
+            "I'm {candidate_name}, a {candidate_role} ({experience_years} yrs) focused on {skills}.\n\n"
+            "{tailored_highlight}"
+            "I've attached my resume tailored for this role and would love 10 minutes to connect if my background fits your team.\n\n"
+            "Best regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}\n{linkedin_url}",
+        ),
+        "followup": (
+            "Following up: {job_role} at {company} — {candidate_name}",
+            "Hi {contact_first_name},\n\n"
+            "Hope your week is going well! Just following up briefly on my note regarding the {job_role} opening at {company}. "
+            "I remain very excited about the team and have re-attached my resume for convenience.\n\n"
+            "Best regards,\n{candidate_name}\n{candidate_phone} | {candidate_email}",
+        ),
+    }
 
-I'd love to explore backend engineering opportunities at {company}. If there's a suitable role and you'd be comfortable with a referral, I'd really appreciate it — no pressure at all.
 
-Happy to share my resume or answer any questions.
+def _resolve_resume_for_contact(contact: dict, jobs_cache: list[dict] | None = None) -> str | None:
+    jobs = jobs_cache if jobs_cache is not None else get_jobs(unapplied_only=False)
+    job_url = (contact.get("job_url") or "").strip().rstrip("/")
+    company = (contact.get("company") or "").strip().lower()
+    for j in jobs:
+        tr = (j.get("tailored_resume_path") or "").strip()
+        if not tr or not os.path.exists(tr):
+            continue
+        if job_url and (j.get("url") or "").strip().rstrip("/") == job_url:
+            return tr
+        if company and (j.get("company") or "").strip().lower() == company:
+            return tr
+    return RESUME_PDF if (RESUME_PDF and os.path.exists(RESUME_PDF)) else None
 
-Thanks,
-{YOUR_NAME}
-{YOUR_LINKEDIN}"""
+
+def _is_outreach_eligible_email(email: str) -> bool:
+    em = (email or "").strip().lower()
+    if not em or "@" not in em:
+        return False
+    local = em.split("@", 1)[0]
+    return not any(local == p or local.startswith(p + ".") or local.startswith(p + "_") or local.startswith(p + "-") for p in SKIP_EMAIL_LOCAL_PREFIXES)
+
+
+def _select_template_key(contact: dict, fallback: str = "hr") -> str:
+    pos = f"{contact.get('position', '')} {contact.get('category', '')}".lower()
+    if any(k in pos for k in ("hiring manager", "engineering manager", "tech lead", "cto", "founder", "vp engineering", "head of engineering")):
+        return "hiring_manager"
+    if any(k in pos for k in ("hr", "recruit", "talent", "people", "hiring")):
+        return "hr"
+    if "employee" in pos:
+        return "referral"
+    return fallback if fallback in ("hr", "referral", "hiring_manager", "followup") else "hr"
+
+
+def preview_email(
+    name: str,
+    company: str,
+    template: str = "referral",
+    job_role: str = "",
+    tailored_highlight: str = "",
+) -> tuple[str, str]:
+    pf = _profile_fields()
+    cfg_templates = load_pipeline_config().get("email_outreach", {}).get("templates", {})
+    defaults = _default_templates()
+    tmpl_key = "hr" if template == "cold" else (template if template in defaults else "referral")
+    def_subj, def_body = defaults[tmpl_key]
+    subj_tmpl = cfg_templates.get(f"{tmpl_key}_subject") or def_subj
+    body_tmpl = cfg_templates.get(f"{tmpl_key}_body") or def_body
+
+    clean_name = (name or "").strip()
+    first = (
+        clean_name.split()[0]
+        if clean_name and not any(tok in clean_name.lower() for tok in ("team", "contact", "company", "hr"))
+        else "there"
+    )
+    values = {
+        "contact_name": clean_name or "Hiring Team",
+        "contact_first_name": first,
+        "company": company or "your company",
+        "job_role": job_role or pf["role"],
+        "candidate_name": pf["name"],
+        "candidate_role": pf["role"],
+        "experience_years": str(pf["exp"]),
+        "skills": pf["skills"],
+        "candidate_phone": pf["phone"],
+        "candidate_email": pf["email"],
+        "linkedin_url": pf["linkedin"],
+        "tailored_highlight": (tailored_highlight.strip() + " ") if tailored_highlight.strip() else "",
+    }
+    subject = re.sub(r"\{([a-zA-Z0-9_]+)\}", lambda m: values.get(m.group(1), m.group(0)), subj_tmpl).strip()
+    body = re.sub(r"\{([a-zA-Z0-9_]+)\}", lambda m: values.get(m.group(1), m.group(0)), body_tmpl)
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
     return subject, body
 
 
-def _hr_email(name: str, company: str) -> tuple[str, str]:
-    first = name.split()[0] if name and name != "Hiring Team" else "there"
-    subject = f"Application — Backend Engineer | {YOUR_NAME} | {YOUR_COLLEGE} '26"
-    body = f"""Hi {first},
+def _send(to_email: str, subject: str, body: str, attachment_path: str | None = None) -> bool:
+    attachment = attachment_path if (attachment_path and os.path.exists(attachment_path)) else None
 
-I'm {YOUR_NAME}, a final-year B.Tech CS student at {YOUR_COLLEGE} (CGPA: {YOUR_CGPA}), and I'm actively looking for backend engineering roles.
+    if send_email_api and TOKEN_FILE and TOKEN_FILE.exists():
+        try:
+            if send_email_api(to_email=to_email, subject=subject, text_body=body, from_email=GMAIL_ADDRESS or None, attachment_path=attachment):
+                return True
+        except Exception as e:
+            print(f"[outreach] Gmail OAuth API failed, trying SMTP: {e}")
 
-About me:
-• Stack: {YOUR_STACK}
-• {YOUR_INTERNSHIP}
-• {YOUR_HACKATHONS}
-• DSA: 1000+ problems solved, CodeChef 3-star (1753 rating)
-
-I believe I'd be a strong fit for a backend role at {company}. I've attached my resume for your review.
-
-Would love to connect and learn more about open opportunities.
-
-Thanks,
-{YOUR_NAME}
-{YOUR_LINKEDIN}"""
-    return subject, body
-
-
-def _cold_email(name: str, company: str, job_title: str) -> tuple[str, str]:
-    first = name.split()[0] if name and name != "Hiring Team" else "there"
-    subject = f"Re: {job_title} at {company} — {YOUR_NAME}"
-    body = f"""Hi {first},
-
-I recently applied for the {job_title} role at {company} and wanted to reach out directly.
-
-I'm {YOUR_NAME} from {YOUR_COLLEGE} (CGPA: {YOUR_CGPA}), with hands-on backend experience in {YOUR_STACK}.
-
-{YOUR_INTERNSHIP}
-{YOUR_HACKATHONS}
-
-I'm genuinely excited about {company}'s engineering challenges. If you have a moment to review my application or share any context on the role, I'd greatly appreciate it.
-
-Resume attached.
-
-Thanks,
-{YOUR_NAME}
-{YOUR_LINKEDIN}"""
-    return subject, body
-
-
-TEMPLATE_MAP = {
-    "referral": _referral_email,
-    "hr":       _hr_email,
-}
-
-
-# ── SMTP sender ───────────────────────────────────────────────────────────
-
-def _send(to_email: str, subject: str, body: str, attach_resume: bool = True) -> bool:
     if not GMAIL_ADDRESS or not GMAIL_APP_PASSWORD:
-        print("[outreach] Gmail not configured. Set GMAIL_ADDRESS + GMAIL_APP_PASSWORD in config.py")
+        print("[outreach] Gmail not configured. Set GMAIL_USER + GMAIL_APP_PASSWORD in .env or run setup_auth.py --platform gmail")
         return False
 
+    pf = _profile_fields()
     msg = MIMEMultipart()
-    msg["From"]    = f"{YOUR_NAME} <{GMAIL_ADDRESS}>"
-    msg["To"]      = to_email
+    msg["From"] = f"{pf['name']} <{GMAIL_ADDRESS}>"
+    msg["To"] = to_email
     msg["Subject"] = subject
     msg.attach(MIMEText(body, "plain"))
 
-    if attach_resume and RESUME_PDF and os.path.exists(RESUME_PDF):
-        with open(RESUME_PDF, "rb") as f:
+    if attachment:
+        with open(attachment, "rb") as f:
             part = MIMEBase("application", "octet-stream")
             part.set_payload(f.read())
         encoders.encode_base64(part)
-        part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(RESUME_PDF)}"')
+        part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(attachment)}"')
         msg.attach(part)
 
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as server:
             server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
             server.sendmail(GMAIL_ADDRESS, to_email, msg.as_string())
         return True
-    except smtplib.SMTPAuthenticationError:
-        print("[outreach] Gmail auth failed — check GMAIL_APP_PASSWORD in config.py")
-        return False
     except Exception as e:
-        print(f"[outreach] send error: {e}")
+        print(f"[outreach] SMTP error: {e}")
         return False
 
 
-# ── Public API ────────────────────────────────────────────────────────────
-
-def preview_email(name: str, company: str, template: str = "referral") -> tuple[str, str]:
-    fn = TEMPLATE_MAP.get(template, _referral_email)
-    return fn(name, company)
-
-
-def send_to_contact(contact: dict, template: str = "referral",
-                    dry_run: bool = True) -> bool:
-    name    = contact.get("name", "")
+def send_to_contact(
+    contact: dict,
+    template: str = "auto",
+    dry_run: bool = True,
+    attach_resume: bool = True,
+    jobs_cache: list[dict] | None = None,
+) -> bool:
+    name = contact.get("name", "")
     company = contact.get("company", "")
-    email   = contact.get("email", "")
+    email = (contact.get("email") or "").strip()
+    job_role = contact.get("job_role", "")
 
-    if not email:
-        print(f"  [skip] {name} @ {company} — no email")
+    if not _is_outreach_eligible_email(email):
+        print(f"  [skip] {name} @ {company} — invalid/non-outreach email ({email or 'none'})")
         return False
 
-    # choose template: HR team → use hr template
-    pos = (contact.get("position") or "").lower()
-    tmpl = "hr" if any(k in pos for k in ["hr", "recruit", "talent", "people", "hiring"]) else template
+    tmpl = _select_template_key(contact, fallback="hr") if template in ("auto", "", None) else template
+    attachment = _resolve_resume_for_contact(contact, jobs_cache=jobs_cache) if attach_resume else None
+    att_name = os.path.basename(attachment) if attachment else "none"
+    highlight = ""
+    if attachment and "tailored_resumes" in str(attachment):
+        highlight = f"My attached resume is tailored specifically to the {job_role or 'role'} requirements."
 
-    subject, body = TEMPLATE_MAP.get(tmpl, _referral_email)(name, company)
+    subject, body = preview_email(name, company, tmpl, job_role=job_role, tailored_highlight=highlight)
 
-    print(f"\n{'─'*60}")
-    print(f"To:      {name} <{email}>")
-    print(f"Company: {company}  |  Template: {tmpl}")
-    print(f"Subject: {subject}")
-    print(f"{'─'*60}")
-    print(body[:400] + "…")
-    print(f"{'─'*60}")
-
+    print(f"\n{'-'*60}\nTo: {name} <{email}>\nTemplate: {tmpl} | Attachment: {att_name}\nSubject: {subject}\n{'-'*60}\n{body[:350]}...\n{'-'*60}")
     if dry_run:
-        print("[DRY RUN] Not sent. Pass dry_run=False to send.")
+        print("[DRY RUN] Not sent.")
         return False
 
-    ok = _send(email, subject, body)
+    ok = _send(email, subject, body, attachment_path=attachment)
     if ok:
-        mark_email_sent(contact["id"])
-        log(company, "Email Sent", name, f"template={tmpl}", email)
-        print(f"  [✓] Sent to {email}")
+        full_msg = f"Subject: {subject}\nAttachment: {att_name}\n\n{body}"
+        if contact.get("id"):
+            mark_email_sent(contact["id"], message_used=full_msg)
+        log(company, "Email Sent", name, f"Subject: {subject} | template={tmpl} | resume={att_name}", email)
+        print(f"  [+] Email sent to {email}")
     return ok
 
 
-def batch_send(template: str = "referral", dry_run: bool = True,
-               company_filter: str | None = None, limit: int = 20,
-               delay_sec: float = 3.0):
-    """Send emails to all uncontacted contacts, with rate limiting."""
-    contacts = get_contacts(company=company_filter, uncontacted_only=True)
-    contacts = [c for c in contacts if c.get("email")][:limit]
+def send_to_contact_id(contact_id: int, template: str = "auto", dry_run: bool = False) -> dict:
+    """Send or preview an outreach email for a single contact ID from the Web UI."""
+    match = next((c for c in get_contacts() if c.get("id") == int(contact_id)), None)
+    if not match:
+        return {"ok": False, "error": "Contact not found."}
+    cfg = load_pipeline_config().get("email_outreach", {})
+    attach = bool(cfg.get("attach_resume", True))
+    ok = send_to_contact(match, template=template, dry_run=dry_run, attach_resume=attach)
+    return {"ok": ok, "email": match.get("email", ""), "dry_run": dry_run}
+
+
+def batch_send(
+    template: str = "auto",
+    dry_run: bool = True,
+    company_filter: str | None = None,
+    limit: int = 10,
+    delay_sec: float | None = None,
+) -> dict:
+    cfg = load_pipeline_config().get("email_outreach", {})
+    attach = bool(cfg.get("attach_resume", True))
+    eff_delay = float(delay_sec if delay_sec is not None else cfg.get("delay_between_emails_seconds", 3.0))
+    jobs_cache = get_jobs(unapplied_only=False)
+
+    contacts = [
+        c for c in get_contacts(company=company_filter)
+        if not c.get("email_sent") and _is_outreach_eligible_email(c.get("email", ""))
+    ][:limit]
 
     if not contacts:
-        print("[outreach] No uncontacted contacts with emails found.")
-        print("  Run: python3 main.py contacts   to find contacts first.")
-        return
+        print("[outreach] No un-emailed contacts with valid outreach emails found.")
+        return {"eligible": 0, "sent": 0}
 
-    print(f"[outreach] {'DRY RUN — ' if dry_run else ''}Sending to {len(contacts)} contacts…\n")
     sent = 0
     for c in contacts:
-        ok = send_to_contact(c, template=template, dry_run=dry_run)
-        if ok:
+        if send_to_contact(c, template=template, dry_run=dry_run, attach_resume=attach, jobs_cache=jobs_cache):
             sent += 1
-            time.sleep(delay_sec)
+            time.sleep(eff_delay)
 
-    print(f"\n[outreach] Done — {sent}/{len(contacts)} emails {'would be ' if dry_run else ''}sent")
+    print(f"[outreach] Done — {sent}/{len(contacts)} emails sent (dry_run={dry_run})")
+    return {"eligible": len(contacts), "sent": sent}
