@@ -326,11 +326,12 @@ def dispatch_report(cfg: dict, text_body: str, html_body: str, track: str, attac
             msg.attach(part)
 
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=25) as s:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=90) as s:
             s.login(sender, app_pw)
             s.send_message(msg)
         return True
-    except Exception:
+    except Exception as e:
+        print(f"[!] Report SMTP error: {e}")
         return False
 
 
