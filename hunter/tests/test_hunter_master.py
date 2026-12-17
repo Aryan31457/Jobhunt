@@ -20,6 +20,7 @@ import jobs
 import leads
 import linkedin_outreach
 import outreach
+import pipeline
 import rate_limiter
 import resume_customizer
 import setup_resume
@@ -203,6 +204,40 @@ class TestHunterMasterSuite(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_report_includes_activity_links_and_proof_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            db_p = str(td / "hunter.db")
+            tr_csv = td / "job_tracker.csv"
+            ct_csv = td / "company_contacts.csv"
+            ct_json = td / "company_contacts.json"
+            app_dir = td / "applications"
+            res_dir = app_dir / "tailored_resumes"
+            out_dir = app_dir / "outreach"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            res_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "Acme_Priya_connect_review.png").write_bytes(b"png")
+            (res_dir / "Acme_Python_1.pdf").write_bytes(b"%PDF-1.4")
+            with patch.object(tracker, "DB_PATH", db_p), \
+                 patch.object(tracker, "TRACKER_PATH", tr_csv), \
+                 patch.object(tracker, "CONTACTS_CSV_PATH", ct_csv), \
+                 patch.object(tracker, "CONTACTS_JSON_PATH", ct_json), \
+                 patch.object(pipeline, "TRACKER_PATH", tr_csv), \
+                 patch.object(pipeline, "CONTACTS_CSV_PATH", ct_csv), \
+                 patch.object(pipeline, "APPLICATIONS_DIR", app_dir), \
+                 patch.object(pipeline, "TAILORED_RESUMES_DIR", res_dir):
+                tracker.init_db()
+                tracker.save_job("Acme", "Python Engineer", "Delhi", "https://example.com/job/1", "LinkedIn", fitness_score=90, tailored_resume_path=str(res_dir / "Acme_Python_1.pdf"))
+                cid = tracker.save_contact(company="Acme", name="Priya", email="priya@acme.com", linkedin_url="https://www.linkedin.com/in/priya/", category="HR")
+                tracker.mark_email_sent(cid, message_used="Subject: Test\n\nHello Priya")
+                tracker.log("Acme", "Email Sent", "Priya", "Subject: Test", "priya@acme.com")
+                txt, htm = pipeline.generate_report({"name": "Alex"}, config_loader.load_pipeline_config(), "all", {})
+                self.assertIn("https://example.com/job/1", txt)
+                self.assertIn("Hello Priya", htm)
+                self.assertIn("Acme_Priya_connect_review.png", txt)
+                atts = pipeline.build_report_attachments()
+                self.assertTrue(any(a.endswith("outreach_proofs_bundle.zip") for a in atts))
 
 
 if __name__ == "__main__":

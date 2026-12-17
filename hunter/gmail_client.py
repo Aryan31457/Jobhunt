@@ -58,6 +58,7 @@ def send_email_api(
     html_body: str | None = None,
     from_email: str | None = None,
     attachment_path: str | None = None,
+    attachment_paths: list[str] | None = None,
 ) -> bool:
     service = get_gmail_service(interactive=False)
     if not service:
@@ -75,13 +76,17 @@ def send_email_api(
         alt.attach(MIMEText(html_body, "html"))
     msg.attach(alt)
 
-    if attachment_path and os.path.exists(attachment_path):
-        with open(attachment_path, "rb") as f:
-            part = MIMEBase("application", "octet-stream")
-            part.set_payload(f.read())
-        encoders.encode_base64(part)
-        part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(attachment_path)}"')
-        msg.attach(part)
+    paths = list(attachment_paths or [])
+    if attachment_path and attachment_path not in paths:
+        paths.insert(0, attachment_path)
+    for ap in paths:
+        if ap and os.path.exists(ap):
+            with open(ap, "rb") as f:
+                part = MIMEBase("application", "octet-stream")
+                part.set_payload(f.read())
+            encoders.encode_base64(part)
+            part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(ap)}"')
+            msg.attach(part)
 
     raw_bytes = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
     service.users().messages().send(userId="me", body={"raw": raw_bytes}).execute()
