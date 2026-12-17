@@ -194,8 +194,8 @@ a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
       <h3>🚀 One-Click Full Automated Pipeline (Safe-Limit Scraper + JD Resume + Contacts + Outreach + Mail Report)</h3>
       <div class="row">
         <div class="col"><label>Track<select id="pipeTrack"><option value="all">All (SWE + QA)</option><option value="swe">SWE</option><option value="testing">Testing / QA</option></select></label></div>
-        <div class="col"><label>Apply Mode<select id="pipeMode"><option value="review">Review (Screenshots)</option><option value="auto">Auto (Submit)</option></select></label></div>
-        <div class="col"><label>Outreach Mode<select id="pipeOutreachMode"><option value="review">Review / Dry-Run</option><option value="auto">Live Auto Send</option></select></label></div>
+        <div class="col"><label>Apply Mode<select id="pipeMode"><option value="auto" selected>Auto (Direct Apply)</option><option value="review">Review (Screenshots)</option></select></label></div>
+        <div class="col"><label>Outreach Mode<select id="pipeOutreachMode"><option value="auto" selected>Live Auto Send</option><option value="review">Review / Dry-Run</option></select></label></div>
       </div>
       <div class="row" style="margin-top:8px">
         <label style="display:flex;align-items:center;gap:6px;width:auto"><input type="checkbox" id="pipeTailor" checked style="width:auto"> Customize Resumes (JD)</label>

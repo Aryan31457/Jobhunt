@@ -4,16 +4,16 @@ pipeline.py - Master Fully-Automated End-to-End Job Hunting Pipeline.
 
 Stages:
 1. Safer-Limit Multi-Platform Job Scraping & Fitness Scoring
-2. Free JD-Based Resume Customization (tailored ATS PDF + DOCX per job)
-3. Target-Company Lead Generation & Free HR/Employee/Email/Phone Contact Extraction
-4. Auto-Apply (LinkedIn Easy Apply, Naukri, Indeed, Instahyre) using tailored resumes
-5. LinkedIn Connection & Message Outreach (review or auto)
-6. Template-Based Email Outreach (HR, Hiring Manager, Employee Referral)
-7. Gmail & Instahyre Outcome / Reply Check
-8. HTML + Text Email Summary Report with Activity Log, Job Links & Outreach/Email Proofs
+2. Free JD-Based LaTeX Resume Customization (Aryan_{company}_{role}_resume.pdf)
+3. Target-Company Lead Generation, Contact Extraction & Auto LinkedIn Connect (HR + Employees)
+4. Direct Auto-Apply (LinkedIn Easy Apply, Naukri Direct/Chatbot Apply) using tailored resumes
+5. Template-Based Email Outreach (HR, Hiring Manager, Employee Referral)
+6. Gmail & Instahyre Outcome / Reply Check
+7. Concise Stats-Only Summary Email + Attached Detailed Logs, Links & Proof Bundle
 """
 
 import argparse
+import csv
 from datetime import datetime
 from email import encoders
 from email.mime.base import MIMEBase
@@ -71,15 +71,8 @@ def _esc(val) -> str:
     return _html.escape(str(val or ""))
 
 
-def _link_cell(url: str, label: str = "Link") -> str:
-    u = str(url or "").strip()
-    if u.startswith("http"):
-        return f"<a href='{_esc(u)}'>{_esc(label)}</a>"
-    return _esc(u or "-")
-
-
 def build_report_attachments() -> list[str]:
-    """Build CSV + ZIP bundle containing job links, contacts, outreach screenshots, sent mail proofs, and tailored resumes."""
+    """Build detailed CSVs (jobs, contacts, activity logs) and ZIP bundle (proofs, links, screenshots, resumes)."""
     attachments: list[str] = []
     if TRACKER_PATH.exists():
         attachments.append(str(TRACKER_PATH))
@@ -87,7 +80,24 @@ def build_report_attachments() -> list[str]:
         attachments.append(str(CONTACTS_CSV_PATH))
 
     APPLICATIONS_DIR.mkdir(parents=True, exist_ok=True)
+    activities = recent_activity(500)
+    activity_csv_path = APPLICATIONS_DIR / "pipeline_activity_logs.csv"
+    with open(activity_csv_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["Date", "Company", "Contact", "Action", "Notes", "URL"])
+        writer.writeheader()
+        for a in activities:
+            writer.writerow({
+                "Date": a.get("date", ""),
+                "Company": a.get("company", ""),
+                "Contact": a.get("contact", ""),
+                "Action": a.get("action", ""),
+                "Notes": a.get("notes", ""),
+                "URL": a.get("url", ""),
+            })
+    attachments.append(str(activity_csv_path))
+
     bundle_path = APPLICATIONS_DIR / "outreach_proofs_bundle.zip"
+    jobs = get_jobs(unapplied_only=False)
     sent_mails = get_emails_sent(limit=200)
     outreach_people = get_outreach_persons()
     msg_by_email = {
@@ -95,6 +105,22 @@ def build_report_attachments() -> list[str]:
         for p in outreach_people
         if p.get("email")
     }
+
+    activity_lines = ["HUNTER PIPELINE & AUTO-APPLY ACTIVITY LOGS", "=" * 60]
+    for a in activities:
+        activity_lines.append(
+            f"[{a.get('date')}] {a.get('action')} | {a.get('company')} | "
+            f"{a.get('contact') or '-'} | {a.get('notes') or ''} | {a.get('url') or ''}"
+        )
+
+    job_lines = ["ALL JOB APPLICATION LINKS & TAILORED RESUMES", "=" * 60]
+    for j in jobs:
+        tr = Path(j["tailored_resume_path"]).name if j.get("tailored_resume_path") else "-"
+        job_lines.append(
+            f"{j.get('scraped_on')} | {j.get('company')} — {j.get('title')} | "
+            f"{j.get('source')} | {j.get('fitness_score',0)}% | {j.get('status')} | "
+            f"Resume: {tr} | {j.get('url')}"
+        )
 
     proof_lines = ["HUNTER OUTREACH & SENT EMAIL PROOFS", "=" * 60, ""]
     for m in sent_mails:
@@ -119,8 +145,10 @@ def build_report_attachments() -> list[str]:
                 proof_lines.append(f"  Message: {p.get('message_used')}")
 
     with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("activity_and_apply_logs.txt", "\n".join(activity_lines))
+        zf.writestr("job_application_links.txt", "\n".join(job_lines))
         zf.writestr("sent_emails_and_outreach_proofs.txt", "\n".join(proof_lines))
-        for png in sorted(APPLICATIONS_DIR.rglob("*.png"), key=lambda x: x.stat().st_mtime, reverse=True)[:40]:
+        for png in sorted(APPLICATIONS_DIR.rglob("*.png"), key=lambda x: x.stat().st_mtime, reverse=True)[:50]:
             zf.write(png, arcname=str(Path("screenshots") / png.relative_to(APPLICATIONS_DIR)))
         if TAILORED_RESUMES_DIR.exists():
             for pdf in sorted(TAILORED_RESUMES_DIR.glob("*.pdf"))[:35]:
@@ -132,6 +160,7 @@ def build_report_attachments() -> list[str]:
 
 
 def generate_report(profile: dict, cfg: dict, track: str, summary: dict) -> tuple[str, str]:
+    """Generate a concise, clear stats-only summary email body (details live in attached files)."""
     now_str = datetime.now().strftime("%d %b %Y, %I:%M %p")
     cand = cfg.get("candidate", {})
     owner = cand.get("report_owner_name") or profile.get("name", "Candidate")
@@ -139,134 +168,74 @@ def generate_report(profile: dict, cfg: dict, track: str, summary: dict) -> tupl
     jobs = get_jobs(unapplied_only=False)
     contacts = get_contacts()
     outreach_persons = get_outreach_persons()
-    emails_sent = get_emails_sent(limit=50)
-    activities = recent_activity(50)
-    screenshots = sorted(APPLICATIONS_DIR.rglob("*.png"), key=lambda x: x.stat().st_mtime, reverse=True) if APPLICATIONS_DIR.exists() else []
+    emails_sent = get_emails_sent(limit=200)
+    activities = recent_activity(500)
     tailored_count = sum(1 for j in jobs if (j.get("tailored_resume_path") or "").strip())
-    msg_by_email = {
-        (p.get("email") or "").strip().lower(): (p.get("message_used") or "")
-        for p in outreach_persons
-        if p.get("email")
-    }
+    screenshots_count = len(list(APPLICATIONS_DIR.rglob("*.png"))) if APPLICATIONS_DIR.exists() else 0
 
-    text_body = f"""HUNTER MASTER PIPELINE REPORT [{track.upper()}] — {now_str}
-======================================================================
+    applied_jobs = [j for j in jobs if j.get("applied") or (j.get("status") or "").lower() == "applied"]
+    external_jobs = [j for j in jobs if "external" in (j.get("status") or "").lower()]
+    li_connected = sum(1 for c in contacts if (c.get("outreach_status") or "") == "Connection Sent")
+    li_previewed = sum(1 for c in contacts if (c.get("outreach_status") or "") == "Connection Previewed")
+    li_messaged = sum(1 for c in contacts if (c.get("outreach_status") or "") == "Message Sent")
+    applied_logs = [a for a in activities if a.get("action") == "Applied"]
+    by_action = stats.get("by_action") or {}
+
+    text_body = f"""HUNTER PIPELINE SUMMARY [{track.upper()}] — {now_str}
+============================================================
 Hi {owner},
 
-Run & Database Summary:
-• Scraped This Run    : {summary.get('scraped', 0)} (Total Jobs in DB: {stats['jobs_scraped']})
-• Resumes Tailored    : {tailored_count} JD-customized PDFs/DOCXs
-• Applied This Run    : {summary.get('applied', 0)} (Total Applied: {stats['jobs_applied']})
-• Contacts Extracted  : {stats['total_contacts']} (Emails: {stats['contacts_with_email']}, Phones: {stats['contacts_with_phone']}, LinkedIn: {stats['contacts_with_linkedin']})
-• Outreach Persons    : {len(outreach_persons)}
-• Emails Sent         : {len(emails_sent)}
-• Screenshot Proofs   : {len(screenshots)} (attached in outreach_proofs_bundle.zip)
-• LinkedIn Summary    : {summary.get('linkedin', {})}
+Pipeline Stats:
+• Jobs Extracted          : {stats['jobs_scraped']} (New this run: {summary.get('scraped', 0)})
+• Direct Auto-Applied     : {len(applied_jobs)} (This run: {summary.get('applied', 0)}, External/Skipped: {len(external_jobs)})
+• Tailored Resumes (PDF)  : {tailored_count}
+• Contacts Extracted      : {stats['total_contacts']} (Emails: {stats['contacts_with_email']}, Phones: {stats['contacts_with_phone']}, LinkedIn: {stats['contacts_with_linkedin']})
+• Outreach Persons        : {len(outreach_persons)}
+• LinkedIn Outreach       : Connected={li_connected}, Messaged={li_messaged}, Previewed={li_previewed}
+• Emails Sent             : {len(emails_sent)}
+• Replies / Outcomes      : {by_action.get('Reply Received', 0)}
+• Activity Log Entries    : {len(activities)} (Applied logs: {len(applied_logs)})
+• Screenshot Proofs       : {screenshots_count}
 
-Recent Pipeline Activity ({len(activities)} entries):
-""" + ("\n".join(
-        f"• [{a['date']}] {a['action']} | {a['company']} | {a.get('contact') or '-'} | {a.get('notes') or ''} {('-> ' + a['url']) if a.get('url') else ''}"
-        for a in activities
-    ) or "None") + f"""
+Attached Detailed Files:
+1. job_tracker.csv — All job links, platforms, fitness scores, and application statuses
+2. company_contacts.csv — All extracted contacts, outreach statuses, and sent messages
+3. pipeline_activity_logs.csv — Full activity & direct auto-apply logs
+4. outreach_proofs_bundle.zip — Application/outreach screenshots, tailored PDFs, and full email proofs
+"""
 
-All Job Application Links ({len(jobs)} jobs):
-""" + ("\n".join(
-        f"• {j['company']} — {j['title']} ({j['source']}, {j.get('fitness_score',0)}%, {j.get('status','')}) -> {j['url']}"
-        for j in jobs
-    ) or "None") + f"""
-
-Outreach Persons & LinkedIn Proofs ({len(outreach_persons)} contacts):
-""" + ("\n".join(
-        f"• {p['company']} | {p['name']} ({p.get('category','')}) | {p.get('outreach_status','')} | {p.get('email') or p.get('linkedin_url') or '-'}"
-        for p in outreach_persons
-    ) or "None") + f"""
-
-Emails Sent for Reaching Out ({len(emails_sent)} sent):
-""" + ("\n".join(
-        f"• [{e['date']}] {e['contact']} <{e['email']}> @ {e['company']} — {e['notes']}\n  Proof: {(msg_by_email.get((e['email'] or '').lower(), '')[:240]).replace(chr(10), ' ')}"
-        for e in emails_sent
-    ) or "No outreach emails sent yet.") + f"""
-
-Screenshot Proof Files Attached ({len(screenshots)}):
-""" + ("\n".join(f"• {s.relative_to(APPLICATIONS_DIR)}" for s in screenshots[:30]) or "None")
-
-    act_rows = "".join(
-        f"<tr><td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(a['date'])}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'><b>{_esc(a['company'])}</b></td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(a.get('contact') or '-')}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(a['action'])}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(a.get('notes') or '')}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_link_cell(a.get('url') or '', 'Link')}</td></tr>"
-        for a in activities
-    ) or "<tr><td colspan='6'>No activity recorded yet.</td></tr>"
-
-    job_rows = "".join(
-        f"<tr><td style='padding:6px;border-bottom:1px solid #e2e8f0'><b>{_esc(j['company'])}</b></td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(j['title'])}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(j['source'])} ({j.get('fitness_score',0)}%)</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(j.get('status') or 'Ready to Apply')}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(Path(j['tailored_resume_path']).name if j.get('tailored_resume_path') else '-')}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'><a href='{_esc(j['url'])}'>Job Link</a></td></tr>"
-        for j in jobs
-    ) or "<tr><td colspan='6'>No extracted jobs.</td></tr>"
-
-    contact_rows = "".join(
-        f"<tr><td style='padding:6px;border-bottom:1px solid #e2e8f0'><b>{_esc(c['company'])}</b></td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(c['name'])} ({_esc(c.get('category',''))})</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(c.get('email') or '-')}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(c.get('phone') or '-')}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_link_cell(c.get('linkedin_url') or '', 'Profile')}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(c.get('outreach_status') or 'Extracted')}</td></tr>"
-        for c in contacts
-    ) or "<tr><td colspan='6'>No contacts extracted yet.</td></tr>"
-
-    mail_rows = "".join(
-        f"<tr><td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(e['date'])}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'><b>{_esc(e['company'])}</b></td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(e['contact'])} &lt;{_esc(e['email'])}&gt;</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'>{_esc(e['notes'])}</td>"
-        f"<td style='padding:6px;border-bottom:1px solid #e2e8f0'><pre style='margin:0;white-space:pre-wrap;font-size:11px;font-family:Consolas,monospace'>{_esc(msg_by_email.get((e['email'] or '').lower(), ''))}</pre></td></tr>"
-        for e in emails_sent
-    ) or "<tr><td colspan='5'>No outreach emails sent yet.</td></tr>"
-
-    proof_items = "".join(
-        f"<li>{_esc(str(s.relative_to(APPLICATIONS_DIR)).replace(chr(92), '/'))}</li>"
-        for s in screenshots[:30]
-    ) or "<li>None</li>"
+    rows = [
+        ("Jobs Extracted", f"{stats['jobs_scraped']} (this run: {summary.get('scraped', 0)})"),
+        ("Direct Auto-Applied", f"{len(applied_jobs)} (this run: {summary.get('applied', 0)}, external: {len(external_jobs)})"),
+        ("Tailored Resumes (LaTeX PDF)", str(tailored_count)),
+        ("Contacts Extracted", f"{stats['total_contacts']} (Emails: {stats['contacts_with_email']}, Phones: {stats['contacts_with_phone']}, LinkedIn: {stats['contacts_with_linkedin']})"),
+        ("Outreach Persons", str(len(outreach_persons))),
+        ("LinkedIn Outreach", f"Connected: {li_connected} | Messaged: {li_messaged} | Previewed: {li_previewed}"),
+        ("Outreach Emails Sent", str(len(emails_sent))),
+        ("Replies / Outcomes", str(by_action.get("Reply Received", 0))),
+        ("Logged Activities / Apply Logs", f"{len(activities)} total ({len(applied_logs)} Applied)"),
+        ("Screenshot Proofs", str(screenshots_count)),
+    ]
+    stat_rows_html = "".join(
+        f"<tr><td style='padding:7px 10px;border-bottom:1px solid #e2e8f0;color:#475569'>{_esc(k)}</td>"
+        f"<td style='padding:7px 10px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#0f172a'>{_esc(v)}</td></tr>"
+        for k, v in rows
+    )
 
     html_body = f"""<html><body style='font-family:Arial,sans-serif;padding:20px;background:#f8fafc;'>
-    <div style='max-width:960px;margin:auto;background:#fff;padding:24px;border-radius:8px;border:1px solid #e2e8f0;'>
-      <h2 style='margin-top:0'>Hunter Master Pipeline Activity &amp; Proof Report [{_esc(track.upper())}]</h2>
-      <p>Hi {_esc(owner)}, full activity, job application links, and outreach/email proofs as of <strong>{_esc(now_str)}</strong>.</p>
-      <p><b>Jobs:</b> {stats['jobs_scraped']} &bull; <b>Tailored Resumes:</b> {tailored_count} &bull; <b>Applied:</b> {stats['jobs_applied']} &bull; <b>Contacts:</b> {stats['total_contacts']} &bull; <b>Outreach Persons:</b> {len(outreach_persons)} &bull; <b>Emails Sent:</b> {len(emails_sent)} &bull; <b>Screenshot Proofs Attached:</b> {len(screenshots)}</p>
-      <p style='background:#f1f5f9;padding:10px;border-radius:6px;font-size:13px'><b>Attachments Included:</b> <code>job_tracker.csv</code>, <code>company_contacts.csv</code>, and <code>outreach_proofs_bundle.zip</code> (contains outreach screenshots, tailored resume PDFs, and full sent email logs).</p>
-
-      <h3>Pipeline Activity Log</h3>
-      <table style='width:100%;border-collapse:collapse;font-size:12px'>
-        <thead><tr style='background:#f1f5f9'><th align='left' style='padding:6px'>Date</th><th align='left' style='padding:6px'>Company</th><th align='left' style='padding:6px'>Contact</th><th align='left' style='padding:6px'>Action</th><th align='left' style='padding:6px'>Notes</th><th align='left' style='padding:6px'>Reference</th></tr></thead>
-        <tbody>{act_rows}</tbody>
+    <div style='max-width:640px;margin:auto;background:#fff;padding:22px;border-radius:8px;border:1px solid #e2e8f0;'>
+      <h2 style='margin-top:0;color:#0f172a'>Hunter Pipeline Stats [{_esc(track.upper())}]</h2>
+      <p style='color:#475569;margin-top:0'>Hi {_esc(owner)}, summary as of <strong>{_esc(now_str)}</strong>.</p>
+      <table style='width:100%;border-collapse:collapse;font-size:13px;margin:12px 0'>
+        <tbody>{stat_rows_html}</tbody>
       </table>
-
-      <h3>Job Application Links ({len(jobs)})</h3>
-      <table style='width:100%;border-collapse:collapse;font-size:12px'>
-        <thead><tr style='background:#f1f5f9'><th align='left' style='padding:6px'>Company</th><th align='left' style='padding:6px'>Role</th><th align='left' style='padding:6px'>Source</th><th align='left' style='padding:6px'>Status</th><th align='left' style='padding:6px'>Tailored Resume</th><th align='left' style='padding:6px'>Application Link</th></tr></thead>
-        <tbody>{job_rows}</tbody>
-      </table>
-
-      <h3>Extracted Contacts &amp; Outreach Persons ({len(contacts)})</h3>
-      <table style='width:100%;border-collapse:collapse;font-size:12px'>
-        <thead><tr style='background:#f1f5f9'><th align='left' style='padding:6px'>Company</th><th align='left' style='padding:6px'>Name</th><th align='left' style='padding:6px'>Email</th><th align='left' style='padding:6px'>Phone</th><th align='left' style='padding:6px'>LinkedIn</th><th align='left' style='padding:6px'>Outreach Status</th></tr></thead>
-        <tbody>{contact_rows}</tbody>
-      </table>
-
-      <h3>Emails Sent &amp; Message Proofs ({len(emails_sent)})</h3>
-      <table style='width:100%;border-collapse:collapse;font-size:12px'>
-        <thead><tr style='background:#f1f5f9'><th align='left' style='padding:6px'>Date</th><th align='left' style='padding:6px'>Company</th><th align='left' style='padding:6px'>Recipient</th><th align='left' style='padding:6px'>Subject &amp; Attachment</th><th align='left' style='padding:6px'>Sent Email Proof</th></tr></thead>
-        <tbody>{mail_rows}</tbody>
-      </table>
-
-      <h3>Attached Outreach &amp; Application Screenshot Proofs ({len(screenshots)})</h3>
-      <ul style='font-size:12px'>{proof_items}</ul>
+      <p style='background:#f1f5f9;padding:10px 12px;border-radius:6px;font-size:12px;color:#334155;margin-bottom:0'>
+        <b>Detailed Attachments:</b><br/>
+        &bull; <code>job_tracker.csv</code> (all job application links &amp; statuses)<br/>
+        &bull; <code>company_contacts.csv</code> (all contacts &amp; outreach messages)<br/>
+        &bull; <code>pipeline_activity_logs.csv</code> (full activity &amp; auto-apply logs)<br/>
+        &bull; <code>outreach_proofs_bundle.zip</code> (screenshots, tailored PDFs, &amp; full email proofs)
+      </p>
     </div></body></html>"""
     return text_body, html_body
 
@@ -289,7 +258,7 @@ def dispatch_report(cfg: dict, text_body: str, html_body: str, track: str, attac
         return False
 
     attachments = build_report_attachments() if attach_proofs else []
-    subject = f"[Hunter {track.upper()}] Activity, Job Links & Outreach Proofs — {datetime.now().strftime('%d %b %Y')}"
+    subject = f"[Hunter {track.upper()}] Pipeline Stats & Detailed Proof Files — {datetime.now().strftime('%d %b %Y')}"
     if send_email_api and TOKEN_FILE and TOKEN_FILE.exists():
         try:
             if send_email_api(
@@ -351,7 +320,7 @@ def run_master_pipeline(
     cfg = load_pipeline_config()
     pipe_cfg = cfg.get("pipeline", {})
     eff_track = track or pipe_cfg.get("default_track", "swe")
-    eff_apply_mode = apply_mode or pipe_cfg.get("apply_mode", "review")
+    eff_apply_mode = apply_mode or pipe_cfg.get("apply_mode", "auto")
     wait_for_internet(int(pipe_cfg.get("wait_for_internet_seconds", 60)))
 
     summary = {
@@ -412,7 +381,7 @@ def run_master_pipeline(
     run_li = li_cfg.get("enabled", False) if do_linkedin_outreach is None else do_linkedin_outreach
     if run_li:
         from linkedin_outreach import run_outreach
-        summary["linkedin"] = run_outreach(mode=outreach_mode or li_cfg.get("mode", "review"), action="all")
+        summary["linkedin"] = run_outreach(mode=outreach_mode or li_cfg.get("mode", "auto"), action="all")
 
     from check_gmail import check_gmail_outcomes
     summary["outcomes"] = check_gmail_outcomes()
@@ -437,7 +406,7 @@ if __name__ == "__main__":
     parser.add_argument("--email-outreach", action="store_true", default=None)
     parser.add_argument("--linkedin-outreach", action="store_true", default=None)
     parser.add_argument("--outreach-mode", choices=["review", "auto"], default=None)
-    parser.add_argument("--report-only", action="store_true", help="Send the activity, job links, and proofs email immediately")
+    parser.add_argument("--report-only", action="store_true", help="Send the concise stats email + attached proof files immediately")
     parser.add_argument("--loop-minutes", type=int, default=0, help="Repeat autonomously every N minutes (0 = run once)")
     args = parser.parse_args()
 

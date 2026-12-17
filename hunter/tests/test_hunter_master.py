@@ -249,10 +249,11 @@ class TestHunterMasterSuite(unittest.TestCase):
                 tracker.mark_email_sent(cid, message_used="Subject: Test\n\nHello Priya")
                 tracker.log("Acme", "Email Sent", "Priya", "Subject: Test", "priya@acme.com")
                 txt, htm = pipeline.generate_report({"name": "Alex"}, config_loader.load_pipeline_config(), "all", {})
-                self.assertIn("https://example.com/job/1", txt)
-                self.assertIn("Hello Priya", htm)
-                self.assertIn("Acme_Priya_connect_review.png", txt)
+                self.assertIn("Pipeline Stats:", txt)
+                self.assertIn("Jobs Extracted", htm)
+                self.assertIn("pipeline_activity_logs.csv", txt)
                 atts = pipeline.build_report_attachments()
+                self.assertTrue(any(a.endswith("pipeline_activity_logs.csv") for a in atts))
                 self.assertTrue(any(a.endswith("outreach_proofs_bundle.zip") for a in atts))
 
 

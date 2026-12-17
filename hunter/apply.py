@@ -81,26 +81,48 @@ def apply_instahyre(page, job_url: str, company: str, role: str, profile: dict, 
     return True
 
 
+def _safe_slug(text: str, max_len: int = 32) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", (text or "item").strip()).strip("_")[:max_len] or "item"
+
+
 def apply_naukri(page, job_url: str, company: str, role: str, profile: dict, mode: str = "review", track: str = "all") -> bool:
     page.goto(job_url, wait_until="domcontentloaded", timeout=45000)
     time.sleep(2.5)
-    if "already applied" in page.content().lower():
+    body_low = page.content().lower()
+    if "already applied" in body_low:
         return True
     apply_btn = page.locator("#apply-button, button:has-text('Apply'), a:has-text('Apply on company site')").first
     if apply_btn.count() == 0 or not apply_btn.is_visible():
         return False
-    if "company site" in apply_btn.inner_text().lower():
+    btn_txt = (apply_btn.inner_text() or "").lower()
+    if "company site" in btn_txt or "external" in btn_txt:
         update_job_status(job_url, status="Ready to Apply (External)")
         return False
 
-    company_dir = APPLICATIONS_DIR / re.sub(r"[^A-Za-z0-9_-]+", "_", company)
+    safe_co = _safe_slug(company, 28)
+    safe_ro = _safe_slug(role, 24)
+    company_dir = APPLICATIONS_DIR / safe_co
     company_dir.mkdir(parents=True, exist_ok=True)
     if mode == "review":
-        page.screenshot(path=str(company_dir / f"{company}_naukri_review.png"))
+        page.screenshot(path=str(company_dir / f"{safe_co}_{safe_ro}_naukri_review.png"))
         return True
 
+    pages_before = len(page.context.pages)
     apply_btn.click()
     time.sleep(3.5)
+
+    # If clicking Apply opened an external company tab, skip & mark external
+    if len(page.context.pages) > pages_before:
+        new_pg = page.context.pages[-1]
+        new_url = (new_pg.url or "").lower()
+        if "naukri.com" not in new_url:
+            try:
+                new_pg.close()
+            except Exception:
+                pass
+            update_job_status(job_url, status="Ready to Apply (External)")
+            return False
+
     drawer = page.locator("._chatBotContainer, .chatbot_Overlay, .apply-drawer").first
     if drawer.count() > 0 and drawer.is_visible():
         chat_input = drawer.locator("input[placeholder*='Type message'], input[type='text']").first
@@ -117,8 +139,13 @@ def apply_naukri(page, job_url: str, company: str, role: str, profile: dict, mod
         if save_btn.count() > 0 and save_btn.is_visible():
             save_btn.click()
             time.sleep(3)
-    page.screenshot(path=str(company_dir / f"{company}_naukri_submitted.png"))
-    return True
+
+    page.screenshot(path=str(company_dir / f"{safe_co}_{safe_ro}_naukri_submitted.png"))
+    post_txt = (page.locator("body").inner_text() if page.locator("body").count() > 0 else "").lower()
+    if any(tok in post_txt for tok in ("applied", "application submitted", "already applied", "you have applied")):
+        return True
+    # Also succeed if #apply-button disappeared after direct click
+    return page.locator("#apply-button").count() == 0 or not page.locator("#apply-button").first.is_visible()
 
 
 def _fill_linkedin_modal_fields(modal, profile: dict, resume_path: Path | None):
@@ -244,13 +271,16 @@ def apply_linkedin_playwright(page, job_url: str, company: str, role: str, profi
         next_btn = modal.locator("button:has-text('Next'), button[aria-label*='Continue to next step']").first
 
         if submit_btn.count() > 0 and submit_btn.is_visible():
-            page.screenshot(path=str(company_dir / f"{company}_linkedin_review.png"))
+            safe_co = _safe_slug(company, 28)
+            safe_ro = _safe_slug(role, 24)
+            page.screenshot(path=str(company_dir / f"{safe_co}_{safe_ro}_linkedin_review.png"))
             if mode == "review":
                 return True
             submit_btn.click()
             time.sleep(3.5)
-            page.screenshot(path=str(company_dir / f"{company}_linkedin_submitted.png"))
-            return True
+            page.screenshot(path=str(company_dir / f"{safe_co}_{safe_ro}_linkedin_submitted.png"))
+            post_low = (page.locator("body").inner_text() if page.locator("body").count() > 0 else "").lower()
+            return (not modal.is_visible()) or ("application submitted" in post_low) or ("your application was sent" in post_low)
         elif review_btn.count() > 0 and review_btn.is_visible():
             review_btn.click()
         elif next_btn.count() > 0 and next_btn.is_visible():
@@ -431,7 +461,7 @@ def run_single_url(job_url: str, mode: str = "review") -> bool:
 
     if ok and mode == "auto":
         update_job_status(job_url, status="Applied")
-        log(company, "Applied", "", f"auto-apply via {platform}", job_url)
+        log(company, "Applied", "", f"Direct Auto-Apply ({platform}) | role={role} | resume={resume_path.name if resume_path else 'default'}", job_url)
     return ok
 
 
@@ -449,7 +479,8 @@ def batch_apply(source_filter: str | None = None, limit: int = 10, confirm: bool
     for j in jobs:
         u = (j.get("url") or "").strip()
         src = (j.get("source") or "").lower()
-        if not u.startswith("http"):
+        st = (j.get("status") or "").lower()
+        if not u.startswith("http") or "external" in st or "expired" in st:
             continue
         if "search" in u and "currentJobId=" not in u:
             continue
@@ -514,7 +545,7 @@ def batch_apply(source_filter: str | None = None, limit: int = 10, confirm: bool
                 results["success"] += 1
                 if mode == "auto":
                     update_job_status(url, status="Applied")
-                    log(co, "Applied", "", f"auto-apply via {plat}", url)
+                    log(co, "Applied", "", f"Direct Auto-Apply ({plat}) | role={title} | resume={job_resume.name if job_resume else 'default'}", url)
             time.sleep(delay_sec)
 
     print(f"[apply] Done: {results}")
