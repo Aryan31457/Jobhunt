@@ -1,0 +1,203 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage{latexsym}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{ragged2e}
+\usepackage[empty]{fullpage}
+\usepackage{wrapfig}
+\usepackage{lipsum}
+\usepackage{tabularx}
+\usepackage{titlesec}
+\usepackage{geometry}
+\usepackage{marvosym}
+\usepackage{verbatim}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage{fontawesome5}
+\usepackage{multicol}
+\usepackage{graphicx}
+\usepackage{cfr-lm}
+\usepackage[T1]{fontenc}
+\setlength{\multicolsep}{0pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot{}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0pt}
+\geometry{left=1.4cm, top=0.8cm, right=1.2cm, bottom=1cm}
+\usepackage[most]{tcolorbox}
+\tcbset{
+	frame code={},
+	center title,
+	left=0pt,
+	right=0pt,
+	top=0pt,
+	bottom=0pt,
+	colback=gray!20,
+	colframe=white,
+	width=\dimexpr\textwidth\relax,
+	enlarge left by=-2mm,
+	boxsep=4pt,
+	arc=0pt,outer arc=0pt,
+}
+\urlstyle{same}
+\raggedright
+\setlength{\tabcolsep}{0in}
+\titleformat{\section}{
+  \vspace{-4pt}\scshape\raggedright\large
+}{}{0em}{}[\color{black}\titlerule \vspace{-7pt}]
+\newcommand{\resumeItem}[2]{
+  \item{
+    \textbf{#1}{:\hspace{0.5mm}#2 \vspace{-0.5mm}}
+  }
+}
+\newcommand{\resumePOR}[3]{
+\vspace{0.5mm}\item
+    \begin{tabular*}{0.97\textwidth}[t]{l@{\extracolsep{\fill}}r}
+        \textbf{#1},\hspace{0.3mm}#2 & \textit{\small{#3}}
+    \end{tabular*}
+    \vspace{-2mm}
+}
+\newcommand{\resumeSubheading}[4]{
+\vspace{0.5mm}\item
+    \begin{tabular*}{0.98\textwidth}[t]{l@{\extracolsep{\fill}}r}
+        \textbf{#1} & \textit{\footnotesize{#4}} \\
+        \textit{\footnotesize{#3}} &  \footnotesize{#2}\\
+    \end{tabular*}
+    \vspace{-2.4mm}
+}
+\newcommand{\resumeProject}[4]{
+\vspace{0.5mm}
+\item
+    \begin{tabular*}{0.98\textwidth}[t]{l@{\extracolsep{\fill}}r}
+        \textbf{#1} & \textit{\footnotesize{#3}} \\
+        \footnotesize{\textit{#2}} & \footnotesize{#4}
+    \end{tabular*}
+    \vspace{-2.4mm}
+}
+\newcommand{\resumeSubItem}[2]{\resumeItem{#1}{#2}\vspace{-4pt}}
+\renewcommand{\labelitemi}{$\vcenter{\hbox{\tiny$\bullet$}}$}
+\newcommand{\resumeSubHeadingListStart}{\begin{itemize}[leftmargin=*,labelsep=0mm]}
+\newcommand{\resumeHeadingSkillStart}{\begin{itemize}[leftmargin=*,itemsep=1.7mm, rightmargin=2ex]}
+\newcommand{\resumeItemListStart}{\begin{itemize}[leftmargin=3ex, rightmargin=2ex, noitemsep,labelsep=1.2mm,itemsep=0mm]\small}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}\vspace{2mm}}
+\newcommand{\resumeHeadingSkillEnd}{\end{itemize}\vspace{-2mm}}
+\newcommand{\resumeItemListEnd}{\end{itemize}\vspace{-2mm}}
+\newcommand{\cvsection}[1]{%
+\vspace{2mm}
+\begin{tcolorbox}
+    \textbf{\large #1}
+\end{tcolorbox}
+    \vspace{-4mm}
+}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}%
+\newcolumntype{R}{>{\raggedleft\arraybackslash}X}%
+\newcolumntype{C}{>{\centering\arraybackslash}X}%
+
+\begin{document}
+\fontfamily{cmr}\selectfont
+
+%---------------------- Header ----------------------%
+\begin{center}
+    {\Huge \textbf{@@CANDIDATE_NAME@@}}\\
+    @@LOCATION@@ \\
+    \vspace{2mm}
+    \faPhone~@@PHONE@@ \hspace{8pt}
+    \faEnvelope~\href{mailto:@@EMAIL@@}{Gmail} \hspace{8pt}
+    \faLinkedin~\href{@@LINKEDIN_URL@@}{Linkedin} \hspace{8pt}
+    \faGithub~\href{@@GITHUB_URL@@}{Github} \hspace{8pt}
+    \faCode~\href{@@LEETCODE_URL@@}{Leetcode} \hspace{8pt}
+    \faCode~\href{@@CODOLIO_URL@@}{Codolio}
+\end{center}
+
+\vspace{-4mm}
+
+%---------------------- Professional Summary ----------------------%
+\section*{Professional Summary}
+\small{
+@@PROFESSIONAL_SUMMARY@@
+}
+
+\vspace{-3mm}
+
+%---------------------- Education ----------------------%
+\section*{Education}
+
+\noindent
+\textbf{Indian Institute of Information Technology, Una} \hfill {Nov 2022 - June 2026} \\
+\textit{Bachelor of Technology in Computer Science} \hfill \textit{CGPA: 8.20} \\
+{\footnotesize \textbf{Relevant Coursework:} Data Structures \& Algorithms, OOPS, DBMS, Operating Systems, Computer Networks, Machine Learning, Deep Learning, NLP, Artificial Intelligence, Software Engineering}
+
+\vspace{-4mm}
+
+%---------------------- Experience ----------------------%
+\section{Experience}
+  \resumeSubHeadingListStart
+  \resumePOR{Consint AI}{}{May 2026 - Present}
+  \vspace{1mm}
+
+  \begin{tabular*}{0.98\textwidth}[t]{l@{\extracolsep{\fill}}r}
+      \hspace{2ex}\textit{\footnotesize AI Engineer} & \textit{\footnotesize Sep 2026 - Present}
+  \end{tabular*}
+  \vspace{-1.5mm}
+  \resumeItemListStart
+      \resumeItem{High-Volume Claims Engine}
+      {Faced with severe bottlenecks in a claims-processing , \textbf{constructed} an event-driven design with \textbf{RabbitMQ/Kafka} for decoupled task processing and \textbf{consumer rebalancing}, driving a \textbf{4,500\% throughput increase} in \textbf{Entity extraction} and processing \textbf{101k pages in 11.5 hours}.}
+  \resumeItemListEnd
+  \vspace{1mm}
+
+  \begin{tabular*}{0.98\textwidth}[t]{l@{\extracolsep{\fill}}r}
+      \hspace{2ex}\textit{\footnotesize Backend Developer Intern} & \textit{\footnotesize May 2026 - Aug 2026}
+  \end{tabular*}
+  \vspace{-1.5mm}
+  \resumeItemListStart
+      \resumeItem{Client Onboarding Service}
+      {Automated onboarding service with \textbf{feature provisioning} and per-tenant \textbf{configuration isolation}; \textbf{RBAC} via \textbf{Keycloak} cutting hours to minutes \textbf{(\textgreater 90\% faster)}.}
+  \resumeItemListEnd
+  \vspace{-1mm}
+  \resumeSubheading
+  {314e Corporation}{Nov 2025 - May 2026}
+  {Software Engineering Intern}{}
+  \resumeItemListStart
+   \vspace{2mm}
+        \resumeItem{Data Ingestion Pipeline}{Engineered an end-to-end, fault-tolerant \textbf{ETL pipeline} that extracts data from \textbf{MinIO (S3-compatible)} object storage and loads it into an \textbf{Oracle Database}; \textbf{FHIR resource transformations}, \textbf{BLOB handling}, \textbf{control-character sanitization}, and \textbf{batch/parallel loads} via tuned \textbf{SQL*Loader} trimming time by \textbf{$\sim$60\%}.}
+  \resumeItem{Query Optimization (SQL)}
+      {\textbf{Refactored} 500+ resource-intensive \textbf{SQL queries} by restructuring logic into \textbf{CTEs}, efficient \textbf{aggregations}, and \textbf{OUTER JOINs}; reduced the \textbf{query planner}'s execution complexity and accelerating data extraction times by \textbf{4x}.}
+  \resumeItemListEnd
+  \vspace{-2mm}
+  \resumeSubHeadingListEnd
+
+\vspace{-6.5mm}
+
+%---------------------- Projects ----------------------%
+\section{Projects}
+\resumeSubHeadingListStart
+@@PROJECTS_BLOCK@@
+\resumeSubHeadingListEnd
+
+\vspace{-4mm}
+
+%---------------------- Technical Skills ----------------------%
+\section{Technical Skills}
+\resumeItemListStart
+@@SKILLS_BLOCK@@
+\resumeItemListEnd
+
+\vspace{-4mm}
+
+%---------------------- Achievements ----------------------%
+\section{Achievements}
+\resumeItemListStart
+  \resumeItem{Coding Ratings}
+    {\href{https://www.codechef.com/users/bug_crusher_17}{3-star on CodeChef (Max rating: 1753)} and
+     \href{https://codeforces.com/profile/Aryan_31457}{Pupil on Codeforces (Max rating: 1235)}
+         \& Solved \textbf{1000+} problems on LeetCode \& Codeforces}
+  \resumeItem{Hackathons}
+    {\textbf{3rd } out of 200+ teams at Fintech Hackathon; \textbf{1st } among 100+ teams at E-Summit Hackathon.}
+  \resumeItem{Sports}
+    {2-time \textbf{Gold medalist} in Intra-College Badminton tournaments; captained IIITU team at Inter-IIIT Meet.}
+\resumeItemListEnd
+
+\hspace*{-5mm}\rule{1.035\textwidth}{0.1mm}
+\end{document}

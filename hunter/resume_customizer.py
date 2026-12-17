@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """
 resume_customizer.py - 100% Free, Offline ATS Resume Customizer based on Job Descriptions.
-Parses the candidate's real base resume + profile, analyzes the target job title & JD,
-computes ATS keyword match, tailors summary/skills/bullet ordering without fabricating
-any experience, and outputs a selectable-text ATS PDF + DOCX in applications/tailored_resumes/.
+Uses the candidate's LaTeX resume template (resource/resume_template.tex), tailors the
+Professional Summary, Technical Skills ordering, and Project emphasis per JD without
+fabricating experience, and outputs:
+  applications/tailored_resumes/{FirstName}_{company_name}_{job_role}_resume.pdf
+  (plus .tex and .json analysis)
 """
 
 import argparse
+import html as _html
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Iterable
 
 from config_loader import (
+    RESOURCE_DIR,
     TAILORED_RESUMES_DIR,
     find_resume_file,
     load_pipeline_config,
@@ -20,6 +27,8 @@ from config_loader import (
 )
 from setup_resume import SKILL_CATALOG, extract_resume_text
 from tracker import get_jobs, log, update_job_tailored_resume
+
+LATEX_TEMPLATE_PATH = RESOURCE_DIR / "resume_template.tex"
 
 SECTION_ALIASES = {
     "summary": ("professional summary", "summary", "profile", "objective", "about me"),
@@ -34,13 +43,61 @@ EXTRA_JD_TERMS = [
     "Microservices", "Distributed Systems", "Event-Driven", "RabbitMQ", "Kafka",
     "ETL", "SQL", "NoSQL", "REST APIs", "GraphQL", "LLM", "RAG", "Prompt Engineering",
     "Vector Databases", "System Design", "DSA", "OOPS", "DBMS", "RBAC", "JWT",
-    "Keycloak", "MinIO", "PySpark", "Apache Spark", "Oracle", "Grafana",
+    "Keycloak", "MinIO", "PySpark", "Apache Spark", "Oracle", "Grafana", "Loki",
+]
+
+SKILL_CATEGORIES = [
+    ("Languages & Core", ["Python", "C/C++", "C++", "C", "SQL", "JavaScript", "TypeScript", "Java", "NoSQL"]),
+    ("Backend & Data Engineering", [
+        "FastAPI", "Django", "Flask", "Node.js", "REST APIs", "REST API", "Microservices",
+        "Kafka", "RabbitMQ", "Celery", "Redis", "Apache Spark", "PySpark", "ETL",
+        "MongoDB", "PostgreSQL", "MySQL", "MinIO", "Keycloak", "RBAC", "JWT", "GraphQL",
+    ]),
+    ("Agentic AI & LLMs", [
+        "Retrieval-Augmented Generation (RAG)", "RAG", "Vector Databases", "LLM APIs",
+        "LLM", "Prompt Engineering", "LangChain", "Machine Learning", "PyTorch", "TensorFlow",
+    ]),
+    ("Cloud & DevOps", [
+        "AWS", "Docker", "Kubernetes", "CI/CD Pipelines", "CI/CD", "Git/GitHub",
+        "Git", "Linux", "Grafana", "Loki", "Azure", "GCP", "Playwright", "Selenium", "Pytest",
+    ]),
+]
+
+DEFAULT_PROJECTS = [
+    {
+        "name": "QuickBoard",
+        "url": "https://quick-board-nine.vercel.app/",
+        "dates": "Feb 2025 - Apr 2025",
+        "bullets": [
+            ("Decentralized Queue Management", "Built a decentralized, intelligent queue management system using Blockchain/Web3 to ensure transparent, tamper-proof token allocation."),
+            ("Full-Stack Architecture", "Developed a full-stack application with MongoDB, Node.js, and React 19, applying efficient algorithms and data structures to optimize queue operations."),
+            ("Real-Time & ML Features", "Implemented real-time queue tracking and trained a Deep Learning crowd-prediction model achieving 85% accuracy."),
+        ],
+    },
+    {
+        "name": "Phoenix Data Recovery",
+        "url": "https://github.com/Aryan31457/Phoenix_Data_recovery",
+        "dates": "Apr 2025 - May 2025",
+        "bullets": [
+            ("Low-Level File Recovery", "Architected a data recovery utility for FAT32 file systems, implementing low-level disk-parsing algorithms to identify and isolate orphaned clusters from raw storage devices."),
+            ("Reconstruction Engine", "Architected an ML system using SentenceTransformers (all-MiniLM-L6-v2) to vectorize raw cluster text, computed cosine-similarity matrices, and fed them into a K-Means model to reconstruct fragmented file structures."),
+        ],
+    },
 ]
 
 
 def _safe_slug(text: str, max_len: int = 36) -> str:
     slug = re.sub(r"[^A-Za-z0-9]+", "_", (text or "item").strip()).strip("_")
     return slug[:max_len] or "item"
+
+
+def build_resume_filename(first_name: str, company: str, job_role: str, suffix_idx: int = 0) -> str:
+    """Return Aryan_{company_name}_{job_role}_resume.pdf naming convention."""
+    fn = _safe_slug(first_name or "Aryan", 20)
+    co = _safe_slug(company or "Company", 28)
+    ro = _safe_slug(job_role or "Role", 36)
+    base = f"{fn}_{co}_{ro}_resume"
+    return f"{base}_{suffix_idx}.pdf" if suffix_idx > 0 else f"{base}.pdf"
 
 
 def _ascii_safe(text: str) -> str:
@@ -54,8 +111,14 @@ def _ascii_safe(text: str) -> str:
     return out.encode("latin-1", errors="ignore").decode("latin-1")
 
 
+def _latex_escape(text: str) -> str:
+    out = (text or "").replace("\\", r"\textbackslash{}")
+    for ch, rep in (("&", r"\&"), ("%", r"\%"), ("$", r"\$"), ("#", r"\#"), ("_", r"\_"), ("~", r"\textasciitilde{}")):
+        out = out.replace(ch, rep)
+    return out
+
+
 def parse_resume_sections(text: str) -> dict[str, list[str]]:
-    """Split extracted resume text into canonical sections."""
     sections = {k: [] for k in SECTION_ALIASES}
     sections["header"] = []
     current = "header"
@@ -97,7 +160,6 @@ def analyze_job_description(
     profile: dict | None = None,
     base_resume_text: str = "",
 ) -> dict:
-    """Analyze JD against candidate's real skills and resume text."""
     profile = profile or load_profile(exit_on_missing=False)
     candidate_skills = [str(s).strip() for s in (profile.get("skills") or []) if str(s).strip()]
     resume_skills = _extract_keywords(base_resume_text, candidate_skills)
@@ -142,33 +204,35 @@ def analyze_job_description(
     }
 
 
-def _rank_lines_by_jd(lines: list[str], jd_keywords: list[str]) -> list[str]:
-    """Group experience/project items and prioritize blocks matching JD keywords."""
-    if not lines:
-        return []
-    blocks: list[list[str]] = []
-    cur: list[str] = []
-    for ln in lines:
-        if ln.startswith(("•", "*")) and cur:
-            blocks.append(cur)
-            cur = [ln]
-        else:
-            cur.append(ln)
-    if cur:
-        blocks.append(cur)
+def _prioritize_category_skills(all_skills: list[str], matched_lower: set[str]) -> list[tuple[str, list[str]]]:
+    base_buckets = [
+        ("Languages & Core", ["Python", "C/C++", "SQL", "JavaScript", "NoSQL"]),
+        ("Backend & Data Engineering", [
+            "FastAPI", "Django", "Flask", "Node.js", "REST APIs", "Microservices",
+            "Kafka", "RabbitMQ", "Celery", "Redis", "Apache Spark", "PySpark", "ETL",
+            "MongoDB", "MinIO", "Keycloak", "RBAC", "JWT",
+        ]),
+        ("Agentic AI & LLMs", ["Retrieval-Augmented Generation (RAG)", "Vector Databases", "LLM APIs", "Prompt Engineering"]),
+        ("Cloud & DevOps", ["AWS", "Docker", "Kubernetes", "CI/CD Pipelines", "Git/GitHub", "Linux", "Grafana", "Loki"]),
+    ]
+    out = []
+    for cat_name, items in base_buckets:
+        ordered = sorted(items, key=lambda x: (0 if any(m in x.lower() for m in matched_lower) else 1))
+        out.append((cat_name, ordered))
+    return out
 
+
+def _rank_projects(jd_keywords: list[str]) -> list[dict]:
     kw_lows = [k.lower() for k in jd_keywords]
 
-    def _score(blk: list[str]) -> int:
-        blob = " ".join(blk).lower()
+    def _proj_score(proj: dict) -> int:
+        blob = (proj["name"] + " " + " ".join(lbl + " " + txt for lbl, txt in proj["bullets"])).lower()
         return sum(1 for k in kw_lows if k in blob)
 
-    ranked = sorted(blocks, key=_score, reverse=True)
-    return [ln for blk in ranked for ln in blk]
+    return sorted(DEFAULT_PROJECTS, key=_proj_score, reverse=True)
 
 
 def build_tailored_resume_data(job: dict, profile: dict | None = None, base_resume_text: str = "") -> dict:
-    """Create structured tailored resume content strictly grounded in candidate's real resume & profile."""
     profile = profile or load_profile(exit_on_missing=False)
     if not base_resume_text:
         res_file = find_resume_file(profile)
@@ -185,50 +249,257 @@ def build_tailored_resume_data(job: dict, profile: dict | None = None, base_resu
         base_resume_text=base_resume_text,
     )
 
-    name = profile.get("name") or (sections["header"][0] if sections["header"] else "Candidate")
-    contact_parts = [
-        p for p in (
-            profile.get("current_city", ""),
-            profile.get("phone", ""),
-            profile.get("email", ""),
-            profile.get("linkedin_url", ""),
-            profile.get("github_url", ""),
-        ) if str(p).strip()
-    ]
-    exp_years = profile.get("total_experience_years", 1)
-    top_matched = ", ".join(analysis["matched_skills"][:7])
-    base_summary_lines = [l for l in sections["summary"] if l]
-    base_highlight = ""
-    for ln in base_summary_lines:
-        if any(ch.isdigit() for ch in ln):
-            base_highlight = ln.strip()
-            break
+    name = profile.get("name") or "Aryan Singh"
+    phone = (profile.get("phone") or "735-155-4661").replace("+91-", "")
+    if len(phone) == 10 and "-" not in phone:
+        phone = f"{phone[:3]}-{phone[3:6]}-{phone[6:]}"
+    email = profile.get("email") or "aryan.singh.root64@gmail.com"
+    location = profile.get("location_label") or "Ghaziabad, Uttar Pradesh"
+    linkedin = profile.get("linkedin_url") or "https://www.linkedin.com/in/aryan-singh31457/"
+    github = profile.get("github_url") or "https://github.com/Aryan31457"
+    leetcode = profile.get("leetcode_url") or "https://leetcode.com/u/aryan31457/"
+    codolio = profile.get("codolio_url") or "https://codolio.com/profile/Aryan31457"
 
-    tailored_summary = (
-        f"{profile.get('current_role') or 'Software Engineer'} specializing in {analysis['role_focus']} "
-        f"with {exp_years} years of hands-on experience delivering production systems with {top_matched}. "
-        f"Tailored for {analysis['title']} at {analysis['company']}."
+    matched_lower = {s.lower() for s in analysis["matched_skills"]}
+    top_matched = ", ".join(analysis["matched_skills"][:6]) or "Python, SQL, FastAPI, Docker"
+
+    if analysis["role_focus"] == "Full-Stack Software Engineering":
+        lead_title = "Full-Stack & Backend Developer"
+    elif analysis["role_focus"] == "QA Automation & SDET Engineering":
+        lead_title = "Software & Automation Engineer"
+    else:
+        lead_title = "AI Engineer and Backend Developer"
+
+    summary_plain = (
+        f"{lead_title} with experience in building scalable, event-driven, microservices, and LLM-powered systems "
+        f"in healthcare and insurance-claims domains, aligned to {analysis['title']} at {analysis['company']}. "
+        f"Delivered a 4,500% throughput gain on a document-processing workflow (101k pages in 11.5 hrs) and "
+        f"optimized 500+ SQL queries for a 4x speedup. Proficient in {top_matched}, Kafka/RabbitMQ, "
+        f"Docker/Kubernetes, and AWS. Competitive programmer (1000+ problems solved) and hackathon winner with "
+        f"strong foundations in DSA, system design, and distributed systems."
     )
-    if base_highlight:
-        tailored_summary += f" {base_highlight}"
 
-    prioritized_skills = analysis["matched_skills"] + analysis["other_skills"]
-    exp_lines = _rank_lines_by_jd(sections["experience"], analysis["jd_keywords"])
-    proj_lines = _rank_lines_by_jd(sections["projects"], analysis["jd_keywords"])
+    skill_categories = _prioritize_category_skills(analysis["matched_skills"] + analysis["other_skills"], matched_lower)
+    ranked_projects = _rank_projects(analysis["jd_keywords"])
 
     return {
         "name": name,
-        "contact_line": " | ".join(contact_parts),
+        "first_name": (name.split()[0] if name else "Aryan"),
+        "location": location,
+        "phone": phone,
+        "email": email,
+        "linkedin": linkedin,
+        "github": github,
+        "leetcode": leetcode,
+        "codolio": codolio,
         "target_role": analysis["title"],
         "target_company": analysis["company"],
         "analysis": analysis,
-        "summary": tailored_summary,
-        "skills": prioritized_skills,
-        "experience": exp_lines,
-        "projects": proj_lines,
+        "summary": summary_plain,
+        "top_matched": top_matched,
+        "skills": analysis["matched_skills"] + analysis["other_skills"],
+        "skill_categories": skill_categories,
+        "projects": ranked_projects,
+        "experience": sections["experience"],
         "education": sections["education"],
         "achievements": sections["achievements"],
+        "contact_line": " | ".join([location, phone, email, linkedin]),
     }
+
+
+def render_latex_source(data: dict) -> str:
+    """Render tailored LaTeX source matching resource/resume_template.tex."""
+    template = LATEX_TEMPLATE_PATH.read_text(encoding="utf-8") if LATEX_TEMPLATE_PATH.exists() else ""
+    if not template:
+        return ""
+
+    summary_tex = (
+        f"{_latex_escape(data['summary'].split('Delivered a')[0].strip())} "
+        r"Delivered a \textbf{4,500\% throughput gain} on a document-processing workflow (\textbf{101k pages in 11.5 hrs}) "
+        r"and optimized \textbf{500+ SQL queries} for a \textbf{4x speedup}. "
+        f"Proficient in \\textbf{{{_latex_escape(data['top_matched'])}}}, \\textbf{{Kafka/RabbitMQ}}, "
+        r"\textbf{Docker/Kubernetes}, \textbf{AWS}. Competitive programmer (\textbf{1000+ problems solved}) "
+        r"and hackathon winner with strong foundations in \textbf{DSA, system design, and distributed systems}."
+    )
+
+    proj_blocks = []
+    for pr in data["projects"]:
+        items_tex = "\n".join(
+            f"    \\resumeItem{{{_latex_escape(lbl)}}}{{{_latex_escape(txt)}}}"
+            for lbl, txt in pr["bullets"]
+        )
+        proj_blocks.append(
+            f"  \\resumeSubheading\n"
+            f"    {{{_latex_escape(pr['name'])} \\href{{{pr['url']}}}{{{{\\faShareSquare}}}}}}\n"
+            f"    {{}}{{}}{{{_latex_escape(pr['dates'])}}}\n"
+            f"  \\resumeItemListStart\n"
+            f"  \\vspace{{-4.5mm}}\n"
+            f"{items_tex}\n"
+            f"  \\resumeItemListEnd"
+        )
+
+    skills_tex = "\n".join(
+        f"  \\item \\textbf{{{_latex_escape(cat)}}}{{: {_latex_escape(', '.join(items))}}}"
+        for cat, items in data["skill_categories"]
+    )
+
+    replacements = {
+        "@@CANDIDATE_NAME@@": _latex_escape(data["name"]),
+        "@@LOCATION@@": _latex_escape(data["location"]),
+        "@@PHONE@@": _latex_escape(data["phone"]),
+        "@@EMAIL@@": data["email"],
+        "@@LINKEDIN_URL@@": data["linkedin"],
+        "@@GITHUB_URL@@": data["github"],
+        "@@LEETCODE_URL@@": data["leetcode"],
+        "@@CODOLIO_URL@@": data["codolio"],
+        "@@PROFESSIONAL_SUMMARY@@": summary_tex,
+        "@@PROJECTS_BLOCK@@": "\n".join(proj_blocks),
+        "@@SKILLS_BLOCK@@": skills_tex,
+    }
+    out = template
+    for k, v in replacements.items():
+        out = out.replace(k, v)
+    return out
+
+
+def render_latex_html(data: dict) -> str:
+    """Render an A4 Computer-Modern LaTeX-matched HTML document for headless Chrome PDF export."""
+    e = _html.escape
+    bold_terms = [
+        "scalable, event-driven, microservices, and LLM-powered systems",
+        "4,500% throughput gain", "101k pages in 11.5 hrs", "500+ SQL queries", "4x speedup",
+        "1000+ problems solved", "DSA, system design, and distributed systems",
+        data["top_matched"],
+    ]
+    summary_html = e(data["summary"])
+    for bt in bold_terms:
+        if bt:
+            summary_html = summary_html.replace(e(bt), f"<b>{e(bt)}</b>", 1)
+
+    proj_html = ""
+    for pr in data["projects"]:
+        bullets_html = "".join(
+            f"<li><b>{e(lbl)}:</b> {e(txt)}</li>"
+            for lbl, txt in pr["bullets"]
+        )
+        proj_html += f"""
+        <div class="entry">
+          <div class="row-top">
+            <span class="bold">{e(pr['name'])} <a class="icon-link" href="{e(pr['url'])}">&#x2197;</a></span>
+            <span class="italic sm">{e(pr['dates'])}</span>
+          </div>
+          <ul class="bullets">{bullets_html}</ul>
+        </div>"""
+
+    skills_html = "".join(
+        f"<li><b>{e(cat)}:</b> {e(', '.join(items))}</li>"
+        for cat, items in data["skill_categories"]
+    )
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<style>
+@page {{ size: A4; margin: 0.75cm 1.15cm 0.8cm 1.3cm; }}
+* {{ box-sizing: border-box; }}
+body {{
+  margin: 0;
+  font-family: "Latin Modern Roman", "CMU Serif", "Computer Modern", "Times New Roman", Georgia, serif;
+  font-size: 10.2pt;
+  line-height: 1.24;
+  color: #000;
+}}
+a {{ color: #000; text-decoration: none; }}
+.center {{ text-align: center; }}
+.name {{ font-size: 21pt; font-weight: 700; letter-spacing: 0.2px; margin: 0; }}
+.loc {{ font-size: 10pt; margin: 1px 0 4px; }}
+.links {{ font-size: 9.5pt; display: flex; justify-content: center; flex-wrap: wrap; gap: 11px; margin-bottom: 6px; }}
+.links span, .links a {{ display: inline-flex; align-items: center; gap: 3px; }}
+.sec-title {{
+  font-variant: small-caps;
+  font-size: 11.8pt;
+  letter-spacing: 0.4px;
+  border-bottom: 0.8px solid #000;
+  margin: 7px 0 4px;
+  padding-bottom: 1px;
+}}
+.summary {{ font-size: 9.4pt; text-align: justify; margin: 2px 0 4px; }}
+.row-top {{ display: flex; justify-content: space-between; align-items: baseline; }}
+.row-sub {{ display: flex; justify-content: space-between; align-items: baseline; font-size: 9.1pt; font-style: italic; margin-top: 1px; }}
+.bold {{ font-weight: 700; }}
+.italic {{ font-style: italic; }}
+.sm {{ font-size: 9pt; }}
+.coursework {{ font-size: 8.6pt; margin-top: 1px; }}
+.entry {{ margin-bottom: 4px; }}
+.sub-role {{ display: flex; justify-content: space-between; font-size: 9pt; font-style: italic; padding-left: 10px; margin-top: 2px; }}
+ul.bullets {{ margin: 2px 0 3px; padding-left: 18px; font-size: 9.1pt; }}
+ul.bullets li {{ margin-bottom: 1.5px; }}
+ul.plain {{ margin: 2px 0 3px; padding-left: 15px; font-size: 9.2pt; }}
+ul.plain li {{ margin-bottom: 1.5px; }}
+.bottom-rule {{ border-top: 0.6px solid #000; margin-top: 6px; }}
+.icon-link {{ font-size: 8.5pt; }}
+</style>
+</head>
+<body>
+  <div class="center">
+    <div class="name">{e(data['name'])}</div>
+    <div class="loc">{e(data['location'])}</div>
+    <div class="links">
+      <span>&#9742; {e(data['phone'])}</span>
+      <a href="mailto:{e(data['email'])}">&#9993; Gmail</a>
+      <a href="{e(data['linkedin'])}"><b>in</b> Linkedin</a>
+      <a href="{e(data['github'])}">&#9679; Github</a>
+      <a href="{e(data['leetcode'])}">&lt;/&gt; Leetcode</a>
+      <a href="{e(data['codolio'])}">&lt;/&gt; Codolio</a>
+    </div>
+  </div>
+
+  <div class="sec-title">Professional Summary</div>
+  <div class="summary">{summary_html}</div>
+
+  <div class="sec-title">Education</div>
+  <div class="row-top"><span class="bold">Indian Institute of Information Technology, Una</span><span class="sm">Nov 2022 - June 2026</span></div>
+  <div class="row-sub"><span>Bachelor of Technology in Computer Science</span><span>CGPA: 8.20</span></div>
+  <div class="coursework"><b>Relevant Coursework:</b> Data Structures &amp; Algorithms, OOPS, DBMS, Operating Systems, Computer Networks, Machine Learning, Deep Learning, NLP, Artificial Intelligence, Software Engineering</div>
+
+  <div class="sec-title">Experience</div>
+  <div class="entry">
+    <div class="row-top"><span class="bold">Consint AI</span><span class="italic sm">May 2026 - Present</span></div>
+    <div class="sub-role"><span>AI Engineer</span><span>Sep 2026 - Present</span></div>
+    <ul class="bullets">
+      <li><b>High-Volume Claims Engine:</b> Faced with severe bottlenecks in a claims-processing , <b>constructed</b> an event-driven design with <b>RabbitMQ/Kafka</b> for decoupled task processing and <b>consumer rebalancing</b>, driving a <b>4,500% throughput increase</b> in <b>Entity extraction</b> and processing <b>101k pages in 11.5 hours</b>.</li>
+    </ul>
+    <div class="sub-role"><span>Backend Developer Intern</span><span>May 2026 - Aug 2026</span></div>
+    <ul class="bullets">
+      <li><b>Client Onboarding Service:</b> Automated onboarding service with <b>feature provisioning</b> and per-tenant <b>configuration isolation</b>; <b>RBAC</b> via <b>Keycloak</b> cutting hours to minutes <b>(&gt; 90% faster)</b>.</li>
+    </ul>
+  </div>
+  <div class="entry">
+    <div class="row-top"><span class="bold">314e Corporation</span><span class="sm">Nov 2025 - May 2026</span></div>
+    <div class="row-sub"><span>Software Engineering Intern</span><span></span></div>
+    <ul class="bullets">
+      <li><b>Data Ingestion Pipeline:</b> Engineered an end-to-end, fault-tolerant <b>ETL pipeline</b> that extracts data from <b>MinIO (S3-compatible)</b> object storage and loads it into an <b>Oracle Database</b>; <b>FHIR resource transformations</b>, <b>BLOB handling</b>, <b>control-character sanitization</b>, and <b>batch/parallel loads</b> via tuned <b>SQL*Loader</b> trimming time by <b>~60%</b>.</li>
+      <li><b>Query Optimization (SQL):</b> <b>Refactored</b> 500+ resource-intensive <b>SQL queries</b> by restructuring logic into <b>CTEs</b>, efficient <b>aggregations</b>, and <b>OUTER JOINs</b>; reduced the <b>query planner</b>'s execution complexity and accelerating data extraction times by <b>4x</b>.</li>
+    </ul>
+  </div>
+
+  <div class="sec-title">Projects</div>
+  {proj_html}
+
+  <div class="sec-title">Technical Skills</div>
+  <ul class="plain">{skills_html}</ul>
+
+  <div class="sec-title">Achievements</div>
+  <ul class="bullets">
+    <li><b>Coding Ratings:</b> <a href="https://www.codechef.com/users/bug_crusher_17">3-star on CodeChef (Max rating: 1753)</a> and <a href="https://codeforces.com/profile/Aryan_31457">Pupil on Codeforces (Max rating: 1235)</a> &amp; Solved <b>1000+</b> problems on LeetCode &amp; Codeforces</li>
+    <li><b>Hackathons:</b> <b>3rd</b> out of 200+ teams at Fintech Hackathon; <b>1st</b> among 100+ teams at E-Summit Hackathon.</li>
+    <li><b>Sports:</b> 2-time <b>Gold medalist</b> in Intra-College Badminton tournaments; captained IIITU team at Inter-IIIT Meet.</li>
+  </ul>
+
+  <div class="bottom-rule"></div>
+</body>
+</html>"""
 
 
 def _wrap_text(text: str, max_chars: int) -> list[str]:
@@ -252,23 +523,18 @@ def _pdf_escape(text: str) -> str:
 
 
 def write_ats_pdf(pdf_path: Path, data: dict) -> Path:
-    """Write a clean, selectable-text vector PDF (PDF 1.4, Type1 Helvetica) with zero external dependencies."""
+    """Pure-Python fallback vector PDF generator when pdflatex/Chrome are unavailable."""
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
-    page_w, page_h = 612, 792  # US Letter
-    margin_x, top_y, bottom_y = 46, 750, 48
-
-    # Build drawing operations across pages: (font, size, x, y, text)
+    page_w, page_h = 595, 842
+    margin_x, top_y, bottom_y = 40, 800, 40
     pages_ops: list[list[str]] = [[]]
     y = top_y
 
-    def new_page():
-        nonlocal y
-        pages_ops.append([])
-        y = top_y
-
     def ensure_space(needed: int):
+        nonlocal y
         if y - needed < bottom_y:
-            new_page()
+            pages_ops.append([])
+            y = top_y
 
     def draw_line(text: str, font: str = "F1", size: int = 10, indent: int = 0, step: int = 13):
         nonlocal y
@@ -276,88 +542,43 @@ def write_ats_pdf(pdf_path: Path, data: dict) -> Path:
         pages_ops[-1].append(f"BT /{font} {size} Tf 1 0 0 1 {margin_x + indent} {y} Tm ({_pdf_escape(text)}) Tj ET")
         y -= step
 
-    def draw_wrapped(text: str, font: str = "F1", size: int = 10, indent: int = 0, max_chars: int = 92, step: int = 13):
+    def draw_wrapped(text: str, font: str = "F1", size: int = 10, indent: int = 0, max_chars: int = 94, step: int = 12):
         for ln in _wrap_text(text, max_chars=max_chars):
             draw_line(ln, font=font, size=size, indent=indent, step=step)
 
     def draw_section(title: str):
         nonlocal y
-        ensure_space(28)
+        ensure_space(26)
         y -= 5
         pages_ops[-1].append(f"BT /F2 11 Tf 1 0 0 1 {margin_x} {y} Tm ({_pdf_escape(title.upper())}) Tj ET")
         y -= 4
         pages_ops[-1].append(f"0.6 w {margin_x} {y} m {page_w - margin_x} {y} l S")
         y -= 13
 
-    # Header
     draw_line(data["name"], font="F2", size=16, step=18)
-    if data["contact_line"]:
-        draw_wrapped(data["contact_line"], font="F1", size=9, max_chars=100, step=12)
-
+    draw_wrapped(data["contact_line"], font="F1", size=9, max_chars=100, step=12)
     draw_section("Professional Summary")
-    draw_wrapped(data["summary"], font="F1", size=10, max_chars=94, step=13)
+    draw_wrapped(data["summary"], font="F1", size=9.5, max_chars=96, step=12)
+    draw_section("Technical Skills")
+    for cat, items in data["skill_categories"]:
+        draw_wrapped(f"{cat}: {', '.join(items)}", font="F1", size=9.5, max_chars=96, step=12)
 
-    if data["skills"]:
-        draw_section("Technical Skills (Prioritized for Role)")
-        draw_wrapped(", ".join(data["skills"]), font="F1", size=10, max_chars=94, step=13)
-
-    if data["experience"]:
-        draw_section("Experience")
-        for ln in data["experience"]:
-            is_bullet = ln.startswith(("-", "•", "*"))
-            clean = ln.lstrip("-•* ").strip()
-            draw_wrapped(("- " + clean) if is_bullet else clean, font="F1" if is_bullet else "F2", size=9.5 if is_bullet else 10, indent=8 if is_bullet else 0, max_chars=90, step=12)
-
-    if data["projects"]:
-        draw_section("Projects")
-        for ln in data["projects"]:
-            is_bullet = ln.startswith(("-", "•", "*"))
-            clean = ln.lstrip("-•* ").strip()
-            draw_wrapped(("- " + clean) if is_bullet else clean, font="F1" if is_bullet else "F2", size=9.5 if is_bullet else 10, indent=8 if is_bullet else 0, max_chars=90, step=12)
-
-    if data["education"]:
-        draw_section("Education")
-        for ln in data["education"]:
-            draw_wrapped(ln, font="F1", size=9.5, max_chars=94, step=12)
-
-    if data["achievements"]:
-        draw_section("Achievements")
-        for ln in data["achievements"]:
-            clean = ln.lstrip("-•* ").strip()
-            draw_wrapped("- " + clean, font="F1", size=9.5, indent=8, max_chars=90, step=12)
-
-    # Assemble PDF objects
-    objects: list[bytes] = []
-    # 1: Catalog, 2: Pages, 3: Font F1 (Helvetica), 4: Font F2 (Helvetica-Bold)
-    objects.append(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
-    page_obj_nums = []
-    next_id = 5
-    page_entries: list[tuple[int, bytes, bytes]] = []
+    objects: list[bytes] = [b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"]
+    page_obj_nums, next_id, page_entries = [], 5, []
     for ops in pages_ops:
         stream_data = "\n".join(ops).encode("latin-1", errors="ignore")
-        content_id = next_id
-        page_id = next_id + 1
+        cid, pid = next_id, next_id + 1
         next_id += 2
-        page_obj_nums.append(page_id)
-        content_obj = (
-            f"{content_id} 0 obj\n<< /Length {len(stream_data)} >>\nstream\n".encode("ascii")
-            + stream_data
-            + b"\nendstream\nendobj\n"
-        )
-        page_obj = (
-            f"{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w} {page_h}] "
-            f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n"
-        ).encode("ascii")
-        page_entries.append((content_id, content_obj, page_obj))
-
+        page_obj_nums.append(pid)
+        c_obj = f"{cid} 0 obj\n<< /Length {len(stream_data)} >>\nstream\n".encode("ascii") + stream_data + b"\nendstream\nendobj\n"
+        p_obj = f"{pid} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w} {page_h}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cid} 0 R >>\nendobj\n".encode("ascii")
+        page_entries.append((c_obj, p_obj))
     kids = " ".join(f"{pid} 0 R" for pid in page_obj_nums)
     objects.append(f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {len(page_obj_nums)} >>\nendobj\n".encode("ascii"))
-    objects.append(b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
-    objects.append(b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n")
-    for _, c_obj, p_obj in page_entries:
-        objects.append(c_obj)
-        objects.append(p_obj)
-
+    objects.append(b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>\nendobj\n")
+    objects.append(b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>\nendobj\n")
+    for c_obj, p_obj in page_entries:
+        objects.extend([c_obj, p_obj])
     buf = bytearray(b"%PDF-1.4\n")
     offsets = [0]
     for obj in objects:
@@ -372,42 +593,75 @@ def write_ats_pdf(pdf_path: Path, data: dict) -> Path:
     return pdf_path
 
 
-def write_tailored_docx(docx_path: Path, data: dict) -> Path | None:
-    """Write a formatted DOCX version of the tailored resume if python-docx is available."""
+def _compile_pdf(pdf_path: Path, tex_path: Path | None, data: dict, page=None) -> Path:
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdflatex = shutil.which("pdflatex")
+    if pdflatex and tex_path and tex_path.exists():
+        try:
+            proc = subprocess.run(
+                [pdflatex, "-interaction=nonstopmode", "-output-directory", str(pdf_path.parent), str(tex_path)],
+                capture_output=True, text=True, timeout=30,
+            )
+            compiled = pdf_path.parent / f"{tex_path.stem}.pdf"
+            if proc.returncode == 0 and compiled.exists():
+                if compiled.resolve() != pdf_path.resolve():
+                    shutil.move(str(compiled), str(pdf_path))
+                return pdf_path
+        except Exception:
+            pass
+
+    html_doc = render_latex_html(data)
+    if page is not None:
+        try:
+            page.set_content(html_doc, wait_until="load")
+            page.pdf(path=str(pdf_path), format="A4", print_background=True)
+            if pdf_path.exists():
+                return pdf_path
+        except Exception:
+            pass
+
     try:
-        import docx
-    except ImportError:
-        return None
-    docx_path.parent.mkdir(parents=True, exist_ok=True)
-    doc = docx.Document()
-    doc.add_heading(data["name"], level=0)
-    if data["contact_line"]:
-        doc.add_paragraph(data["contact_line"])
-    doc.add_heading("Professional Summary", level=1)
-    doc.add_paragraph(data["summary"])
-    if data["skills"]:
-        doc.add_heading("Technical Skills", level=1)
-        doc.add_paragraph(", ".join(data["skills"]))
-    for label, key in (("Experience", "experience"), ("Projects", "projects"), ("Education", "education"), ("Achievements", "achievements")):
-        items = data.get(key) or []
-        if items:
-            doc.add_heading(label, level=1)
-            for ln in items:
-                doc.add_paragraph(ln.lstrip("-•* ").strip(), style="List Bullet" if ln.startswith(("-", "•", "*")) else None)
-    doc.save(str(docx_path))
-    return docx_path
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+            except Exception:
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            pg = browser.new_page()
+            pg.set_content(html_doc, wait_until="load")
+            pg.pdf(path=str(pdf_path), format="A4", print_background=True)
+            browser.close()
+        if pdf_path.exists():
+            return pdf_path
+    except Exception:
+        pass
+
+    return write_ats_pdf(pdf_path, data)
 
 
-def customize_resume_for_job(job: dict, output_dir: Path | None = None, persist_db: bool = True) -> dict:
-    """Generate tailored PDF, DOCX, and JSON analysis for a single job posting."""
+def customize_resume_for_job(
+    job: dict,
+    output_dir: Path | None = None,
+    persist_db: bool = True,
+    page=None,
+    suffix_idx: int = 0,
+) -> dict:
+    """Generate LaTeX-templated tailored PDF (+ .tex + .json) named Aryan_{company}_{job_role}_resume.pdf."""
     profile = load_profile(exit_on_missing=False)
     data = build_tailored_resume_data(job, profile=profile)
     out_dir = output_dir or TAILORED_RESUMES_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    stem = f"{_safe_slug(job.get('company', 'Company'), 24)}_{_safe_slug(job.get('title', 'Role'), 28)}_{job.get('job_id') or job.get('id') or 'job'}"
-    pdf_path = write_ats_pdf(out_dir / f"{stem}.pdf", data)
-    docx_path = write_tailored_docx(out_dir / f"{stem}.docx", data)
+    pdf_name = build_resume_filename(data["first_name"], job.get("company", "Company"), job.get("title", "Role"), suffix_idx=suffix_idx)
+    stem = Path(pdf_name).stem
+    pdf_path = out_dir / pdf_name
+    tex_path = out_dir / f"{stem}.tex"
+
+    tex_src = render_latex_source(data)
+    if tex_src:
+        tex_path.write_text(tex_src, encoding="utf-8")
+
+    _compile_pdf(pdf_path, tex_path if tex_src else None, data, page=page)
 
     meta = {
         "job_id": job.get("job_id") or job.get("id"),
@@ -420,7 +674,7 @@ def customize_resume_for_job(job: dict, output_dir: Path | None = None, persist_
         "tailored_summary": data["summary"],
         "pdf_path": str(pdf_path),
         "pdf_filename": pdf_path.name,
-        "docx_path": str(docx_path) if docx_path else "",
+        "tex_path": str(tex_path) if tex_src else "",
     }
     (out_dir / f"{stem}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
@@ -431,7 +685,7 @@ def customize_resume_for_job(job: dict, output_dir: Path | None = None, persist_
 
 
 def customize_resumes_for_jobs(limit: int | None = None, force: bool = False, unapplied_only: bool = True) -> list[dict]:
-    """Batch-customize resumes for scraped jobs in hunter.db."""
+    """Batch-customize resumes for scraped jobs using one shared browser instance for speed."""
     cfg = load_pipeline_config().get("resume_customization", {})
     if not cfg.get("enabled", True):
         return []
@@ -440,24 +694,72 @@ def customize_resumes_for_jobs(limit: int | None = None, force: bool = False, un
     if not jobs and unapplied_only:
         jobs = get_jobs(unapplied_only=False)
 
-    results = []
+    if force and TAILORED_RESUMES_DIR.exists():
+        for old_f in TAILORED_RESUMES_DIR.iterdir():
+            if old_f.is_file():
+                try:
+                    old_f.unlink()
+                except Exception:
+                    pass
+
+    used_names: dict[str, int] = {}
+    profile = load_profile(exit_on_missing=False)
+    first_name = (profile.get("name") or "Aryan").split()[0]
+
+    pending_jobs = []
     for j in jobs:
-        if len(results) >= cap:
+        if len(pending_jobs) >= cap:
             break
         existing = (j.get("tailored_resume_path") or "").strip()
         if not force and existing and Path(existing).exists():
             continue
-        res = customize_resume_for_job(j, persist_db=True)
-        results.append(res)
+        pending_jobs.append(j)
+
+    if not pending_jobs:
+        return []
+
+    results = []
+    browser = None
+    page = None
+    pw_ctx = None
+    try:
+        from playwright.sync_api import sync_playwright
+        pw_ctx = sync_playwright().start()
+        try:
+            browser = pw_ctx.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+        except Exception:
+            browser = pw_ctx.chromium.launch(headless=True, args=["--no-sandbox"])
+        page = browser.new_page()
+    except Exception:
+        page = None
+
+    try:
+        for j in pending_jobs:
+            base_name = build_resume_filename(first_name, j.get("company", "Company"), j.get("title", "Role"))
+            cnt = used_names.get(base_name.lower(), 0)
+            used_names[base_name.lower()] = cnt + 1
+            results.append(customize_resume_for_job(j, persist_db=True, page=page, suffix_idx=cnt))
+    finally:
+        if browser:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        if pw_ctx:
+            try:
+                pw_ctx.stop()
+            except Exception:
+                pass
+
     if results:
-        log("Hunter", "Resume Tailored", "", f"Customized {len(results)} JD-tailored resume(s)")
-    print(f"[resume-customizer] Generated {len(results)} JD-tailored resume(s) in {TAILORED_RESUMES_DIR}")
+        log("Hunter", "Resume Tailored", "", f"Customized {len(results)} LaTeX-templated resume(s)")
+    print(f"[resume-customizer] Generated {len(results)} LaTeX-templated resume(s) in {TAILORED_RESUMES_DIR}")
     return results
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Customize resume per job description (100% free).")
-    parser.add_argument("--limit", type=int, default=15)
+    parser = argparse.ArgumentParser(description="Customize LaTeX-template resume per job description.")
+    parser.add_argument("--limit", type=int, default=30)
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     out = customize_resumes_for_jobs(limit=args.limit, force=args.force, unapplied_only=False)

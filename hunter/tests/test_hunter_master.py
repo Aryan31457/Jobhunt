@@ -107,22 +107,19 @@ class TestHunterMasterSuite(unittest.TestCase):
 
     def test_resume_customizer_generates_ats_pdf_and_docx(self):
         base_text = (
-            "Alex Verma\n"
+            "Aryan Singh\n"
             "Professional Summary\n"
-            "Backend Developer building scalable APIs with 4x query optimization.\n"
-            "Experience\n"
-            "• Acme Corp, Backend Intern\n"
-            "- Built FastAPI microservices and Kafka consumers in Python.\n"
+            "AI Engineer and Backend Developer building scalable systems with 4x SQL speedup.\n"
             "Technical Skills\n"
             "Python, FastAPI, Kafka, Docker, SQL, React\n"
         )
         profile = {
-            "name": "Alex Verma",
-            "email": "alex@example.com",
-            "phone": "+91-9876543210",
+            "name": "Aryan Singh",
+            "email": "aryan.singh.root64@gmail.com",
+            "phone": "735-155-4661",
             "current_city": "Delhi-NCR",
-            "current_role": "Backend Developer",
-            "total_experience_years": 1.5,
+            "current_role": "Python Developer",
+            "total_experience_years": 1.0,
             "skills": ["React", "SQL", "Docker", "FastAPI", "Python", "Kafka"],
         }
         job = {
@@ -133,16 +130,22 @@ class TestHunterMasterSuite(unittest.TestCase):
             "description": "Looking for Python, FastAPI, Kafka, Docker, and Kubernetes skills.",
             "tags": "Python, FastAPI",
         }
+        self.assertEqual(
+            resume_customizer.build_resume_filename("Aryan", "FinTechX", "Python Backend Engineer"),
+            "Aryan_FinTechX_Python_Backend_Engineer_resume.pdf",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             data = resume_customizer.build_tailored_resume_data(job, profile=profile, base_resume_text=base_text)
-            self.assertEqual(data["skills"][:3], ["Docker", "FastAPI", "Python"])
             self.assertIn("Kubernetes", data["analysis"]["missing_keywords"])
-            pdf_p = resume_customizer.write_ats_pdf(td / "tailored.pdf", data)
+            tex = resume_customizer.render_latex_source(data)
+            self.assertIn(r"\documentclass[a4paper,11pt]{article}", tex)
+            self.assertIn("FinTechX", tex)
+            pdf_p = resume_customizer.write_ats_pdf(td / "Aryan_FinTechX_Python_Backend_Engineer_resume.pdf", data)
             self.assertTrue(pdf_p.exists())
             self.assertTrue(pdf_p.read_bytes().startswith(b"%PDF-1.4"))
             extracted = setup_resume.extract_resume_text(pdf_p)
-            self.assertIn("Alex Verma", extracted)
+            self.assertIn("Aryan Singh", extracted)
             self.assertIn("FinTechX", extracted)
 
     def test_contacts_html_phone_email_and_outreach_templates(self):

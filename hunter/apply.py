@@ -381,11 +381,29 @@ def apply_linkedin(job_url: str, confirm: bool = False) -> bool:
     return run_single_url(job_url, mode="auto" if confirm else "review")
 
 
+def _resolve_job_resume(job: dict | None, fallback: Path | None) -> Path | None:
+    if job:
+        tr = (job.get("tailored_resume_path") or "").strip()
+        if tr and Path(tr).exists():
+            return Path(tr)
+        try:
+            from resume_customizer import customize_resume_for_job
+            meta = customize_resume_for_job(job, persist_db=True)
+            if meta.get("pdf_path") and Path(meta["pdf_path"]).exists():
+                return Path(meta["pdf_path"])
+        except Exception:
+            pass
+    return fallback
+
+
 def run_single_url(job_url: str, mode: str = "review") -> bool:
     from playwright.sync_api import sync_playwright
 
     profile = load_profile(exit_on_missing=False)
-    resume_path = find_resume_file(profile)
+    job = next((j for j in get_jobs(unapplied_only=False) if (j.get("url") or "").strip() == job_url.strip()), None)
+    company = (job or {}).get("company") or "Company"
+    role = (job or {}).get("title") or "Role"
+    resume_path = _resolve_job_resume(job, find_resume_file(profile))
     low = job_url.lower()
     platform = "linkedin" if "linkedin" in low else ("naukri" if "naukri" in low else ("instahyre" if "instahyre" in low else "indeed"))
     session_file = SESSIONS_DIR / f"{platform}_state.json"
@@ -402,18 +420,18 @@ def run_single_url(job_url: str, mode: str = "review") -> bool:
 
         ok = False
         if platform == "linkedin":
-            ok = apply_linkedin_playwright(page, job_url, "Company", "Role", profile, resume_path, mode=mode)
+            ok = apply_linkedin_playwright(page, job_url, company, role, profile, resume_path, mode=mode)
         elif platform == "naukri":
-            ok = apply_naukri(page, job_url, "Company", "Role", profile, mode=mode)
+            ok = apply_naukri(page, job_url, company, role, profile, mode=mode)
         elif platform == "instahyre":
-            ok = apply_instahyre(page, job_url, "Company", "Role", profile, mode=mode)
+            ok = apply_instahyre(page, job_url, company, role, profile, mode=mode)
         else:
-            ok = apply_indeed_playwright(page, job_url, "Company", "Role", profile, resume_path, mode=mode)
+            ok = apply_indeed_playwright(page, job_url, company, role, profile, resume_path, mode=mode)
         browser.close()
 
     if ok and mode == "auto":
         update_job_status(job_url, status="Applied")
-        log("Company", "Applied", "", f"auto-apply via {platform}", job_url)
+        log(company, "Applied", "", f"auto-apply via {platform}", job_url)
     return ok
 
 
@@ -477,10 +495,7 @@ def batch_apply(source_filter: str | None = None, limit: int = 10, confirm: bool
             page = ctx.new_page()
 
             results["attempted"] += 1
-            job_resume = resume_path
-            tr = (job.get("tailored_resume_path") or "").strip()
-            if tr and Path(tr).exists():
-                job_resume = Path(tr)
+            job_resume = _resolve_job_resume(job, resume_path)
             print(f"[apply->{plat}] {title} @ {co} ({mode}) | resume={job_resume.name if job_resume else 'default'}")
             ok = False
             try:
